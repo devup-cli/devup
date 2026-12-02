@@ -4,6 +4,12 @@ on:
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build and validate artifacts without publishing to PyPI or npm"
+        required: false
+        default: true
+        type: boolean
 
 jobs:
   build:
@@ -18,8 +24,14 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Run unit tests
-        run: python -m unittest discover -s tests -v
+      - name: Run unit tests and release preflight check
+        run: |
+          python -W error -m unittest discover -s tests -v
+          if [ "${{ github.event_name }}" = "release" ]; then
+            python -W error scripts/check_release.py --tag "${{ github.ref_name }}"
+          else
+            python -W error scripts/check_release.py
+          fi
 
       - name: Install build tooling
         run: python -m pip install --upgrade pip build twine
@@ -34,7 +46,11 @@ jobs:
         run: |
           python scripts/build_zipapp.py --output dist-zipapp/devup.pyz
           python -c "import hashlib, pathlib; p = pathlib.Path('dist-zipapp/devup.pyz'); h = hashlib.sha256(p.read_bytes()).hexdigest(); pathlib.Path('dist-zipapp/devup.pyz.sha256').write_text(f'{h}  devup.pyz\n')"
-          python scripts/build_bundles.py --output dist-bundles --tag "${{ github.ref_name || '0.3.0' }}"
+          TAG_ARG=""
+          if [ "${{ github.event_name }}" = "release" ]; then
+            TAG_ARG="--tag ${{ github.ref_name }}"
+          fi
+          python scripts/build_bundles.py --output-dir dist-bundles $TAG_ARG
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
@@ -52,6 +68,7 @@ jobs:
 
   publish-pypi:
     name: Publish to PyPI
+    if: github.event_name == 'release' || inputs.dry_run == false
     needs: [build]
     runs-on: ubuntu-latest
     environment:
@@ -66,7 +83,36 @@ jobs:
           name: dist
           path: dist/
 
+      - name: Check if identical version already exists on PyPI (partial-publish recovery)
+        id: pypi_check
+        shell: python
+        run: |
+          import hashlib, json, os, urllib.error, urllib.request
+          from pathlib import Path
+          dists = sorted(Path("dist").glob("*"))
+          local_hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in dists}
+          tag = os.environ.get("GITHUB_REF_NAME", "").lstrip("v")
+          if not tag:
+              out = "skip_upload=false"
+          else:
+              try:
+                  data = json.loads(urllib.request.urlopen(f"https://pypi.org/pypi/devup-cli/{tag}/json", timeout=15).read())
+                  remote_hashes = {u["filename"]: u["digests"]["sha256"] for u in data.get("urls", [])}
+                  for fname, h in local_hashes.items():
+                      if remote_hashes.get(fname) != h:
+                          raise SystemExit(f"PyPI artifact mismatch for {fname}: remote={remote_hashes.get(fname)} vs local={h}")
+                  print(f"devup-cli=={tag} already published with identical verified SHA-256 digests; skipping upload.")
+                  out = "skip_upload=true"
+              except urllib.error.HTTPError as exc:
+                  if exc.code == 404:
+                      out = "skip_upload=false"
+                  else:
+                      raise
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(out + "\n")
+
       - name: Publish package to PyPI via Trusted Publishing
+        if: steps.pypi_check.outputs.skip_upload != 'true'
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist/
@@ -140,11 +186,17 @@ jobs:
       - name: Run npm unit tests
         working-directory: packages/npm
         run: npm test
-      - name: Pack tarball
+      - name: Pack tarball, verify contents, smoke-test, and record checksum
         working-directory: packages/npm
         run: |
           mkdir -p ../../dist-npm
-          npm pack --pack-destination ../../dist-npm
+          TGZ="$(npm pack --pack-destination ../../dist-npm --silent)"
+          tar -tzf "../../dist-npm/$TGZ" | grep -E "package/(README\.md|LICENSE|bin/devup\.js|src/)" > /dev/null
+          npm install -g "../../dist-npm/$TGZ"
+          devup-node --version
+          devup-node -C ../../examples/fastapi-react list --json > /dev/null
+          npm uninstall -g @devup-cli/devup
+          (cd ../../dist-npm && sha256sum "$TGZ" > "$TGZ.sha256")
       - uses: actions/upload-artifact@v4
         with:
           name: dist-npm
@@ -152,6 +204,7 @@ jobs:
 
   publish-npm:
     name: Publish to npm (@devup-cli/devup)
+    if: github.event_name == 'release' || inputs.dry_run == false
     needs: [build-npm]
     runs-on: ubuntu-latest
     environment:
@@ -161,16 +214,36 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
-      - name: Publish package to npm
-        working-directory: packages/npm
+      - name: Download tested npm tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: dist-npm
+          path: dist-npm/
+      - name: Verify tarball checksum and publish to npm (with partial-publish recovery)
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish --access public --provenance
+        run: |
+          (cd dist-npm && sha256sum -c *.tgz.sha256)
+          TGZ="$(ls dist-npm/*.tgz | head -n1)"
+          PKG_VER="$(tar -xOf "$TGZ" package/package.json | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.version)")"
+          if [ -n "${GITHUB_REF_NAME:-}" ] && [[ "${GITHUB_REF_NAME}" == v* ]]; then
+            PKG_VER="${GITHUB_REF_NAME#v}"
+          fi
+          LOCAL_SRI="sha512-$(openssl dgst -sha512 -binary "$TGZ" | base64 -w0)"
+          REMOTE_SRI="$(npm view "@devup-cli/devup@${PKG_VER}" dist.integrity 2>/dev/null || true)"
+          if [ -n "$REMOTE_SRI" ]; then
+            if [ "$REMOTE_SRI" != "$LOCAL_SRI" ]; then
+              echo "ERROR: npm package @devup-cli/devup@${PKG_VER} already exists with different integrity ($REMOTE_SRI vs $LOCAL_SRI)" >&2
+              exit 1
+            fi
+            echo "@devup-cli/devup@${PKG_VER} already published with identical integrity; skipping publish."
+          else
+            npm publish "$TGZ" --access public --provenance
+          fi
 
   verify-npm:
     name: Post-publication npm smoke test

@@ -90,7 +90,7 @@ _URL_USERINFO_RE = re.compile(
 
 # Match KEY=VALUE or KEY: VALUE where KEY contains a sensitive word (skipping Bearer/Basic prefix handled separately)
 _KV_SECRET_RE = re.compile(
-    r"""(\b[A-Za-z0-9_]*(?:SECRET|TOKEN|KEY|PASS|PASSWORD|PWD|AUTH|COOKIE|CREDENTIAL|PRIVATE|DSN|DATABASE_URL)[A-Za-z0-9_]*\s*[=:]\s*)(?!Bearer\b|Basic\b)(?:"[^"]*"|'[^']*'|[^\s,;]+)""",
+    r"""(\b[A-Za-z0-9_]*(?:SECRET|TOKEN|KEY|PASS|PASSWORD|PWD|AUTH|COOKIE|CREDENTIAL|PRIVATE|DSN|DATABASE_URL)[A-Za-z0-9_]*["']?\s*[=:]\s*)(?!Bearer\b|Basic\b)(?:"[^"]*"|'[^']*'|[^\s,;]+)""",
     re.IGNORECASE,
 )
 

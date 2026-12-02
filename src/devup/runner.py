@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import codecs
 import os
 import re
 import shlex
@@ -36,6 +37,9 @@ from devup.readiness import probe_http, probe_tcp
 from devup.watcher import diff_snapshots, snapshot_tree
 
 _SHELL_BUILTINS = frozenset({"echo", "cd", "set", "export", "exit", "true", "false", ":"})
+DEFAULT_GROUP_BUFFER_LIMIT = 2000
+DEFAULT_GROUP_BUFFER_MAX_BYTES = 1024 * 1024
+MAX_LINE_CHARS = 65536
 
 
 @dataclass(slots=True)
@@ -57,6 +61,8 @@ class RunOptions:
     only: list[str] = field(default_factory=list)
     exclude: list[str] = field(default_factory=list)
     buffer_mode: str = "line"  # "line" | "group"
+    group_buffer_limit: int = DEFAULT_GROUP_BUFFER_LIMIT
+    group_buffer_max_bytes: int = DEFAULT_GROUP_BUFFER_MAX_BYTES
     save_logs: Path | None = None
     verbose: bool = False
 
@@ -75,6 +81,8 @@ class _OutputWriter:
         only_services: set[str] | None = None,
         exclude_services: set[str] | None = None,
         buffer_mode: str = "line",
+        group_buffer_limit: int = DEFAULT_GROUP_BUFFER_LIMIT,
+        group_buffer_max_bytes: int = DEFAULT_GROUP_BUFFER_MAX_BYTES,
         log_file: TextIO | None = None,
         verbose: bool = False,
     ) -> None:
@@ -87,8 +95,12 @@ class _OutputWriter:
         self._only = only_services
         self._exclude = exclude_services or set()
         self._buffer_mode = buffer_mode
+        self._buffer_limit = max(1, int(group_buffer_limit))
+        self._buffer_max_bytes = max(1, int(group_buffer_max_bytes))
         self._buffered: dict[str, list[tuple[str, str]]] = {}
+        self._buffered_bytes: dict[str, int] = {}
         self._log_file = log_file
+        self.log_write_error: str | None = None
         self._verbose = verbose
         self._lock = threading.Lock()
 
@@ -113,8 +125,30 @@ class _OutputWriter:
 
     def _write_log_file_line(self, tag: str, line: str, ts: str) -> None:
         if self._log_file is not None:
-            self._log_file.write(f"{ts} {tag} {line}\n")
-            self._log_file.flush()
+            try:
+                self._log_file.write(f"{ts} {tag} {line}\n")
+                self._log_file.flush()
+            except OSError as exc:
+                self.log_write_error = str(exc)
+                try:
+                    self._log_file.close()
+                except OSError:
+                    pass
+                self._log_file = None
+                self._stream.write(
+                    style(f"[devup] Log file write error (disabling --save-logs): {exc}\n", RED, enabled=self._use_color)
+                )
+                self._stream.flush()
+
+    def _flush_service_unlocked(self, service: str) -> None:
+        entries = self._buffered.pop(service, [])
+        self._buffered_bytes.pop(service, 0)
+        if not entries:
+            return
+        for ts, line in entries:
+            formatted = self._format_service_line(service, line, ts=ts)
+            self._stream.write(formatted + "\n")
+        self._stream.flush()
 
     def write_line(self, service: str, line: str, force_visible: bool = False) -> None:
         """Emit a single line prefixed with optional timestamp and colored service tag."""
@@ -123,7 +157,24 @@ class _OutputWriter:
             with self._lock:
                 self._write_log_file_line(f"[{service:<{self._pad_width}}]", line, ts)
                 if self._service_visible(service):
-                    self._buffered.setdefault(service, []).append((ts, line))
+                    line_bytes = len(line.encode("utf-8", "replace")) + 32
+                    cur_bytes = self._buffered_bytes.get(service, 0)
+                    buf = self._buffered.get(service)
+                    if buf and (cur_bytes + line_bytes > self._buffer_max_bytes or len(buf) >= self._buffer_limit):
+                        self._flush_service_unlocked(service)
+                        cur_bytes = 0
+                        buf = None
+                    if line_bytes >= self._buffer_max_bytes:
+                        self._stream.write(self._format_service_line(service, line, ts=ts) + "\n")
+                        self._stream.flush()
+                    else:
+                        if buf is None:
+                            buf = []
+                            self._buffered[service] = buf
+                        buf.append((ts, line))
+                        self._buffered_bytes[service] = cur_bytes + line_bytes
+                        if len(buf) >= self._buffer_limit:
+                            self._flush_service_unlocked(service)
             return
 
         formatted = self._format_service_line(service, line, ts=ts)
@@ -136,13 +187,7 @@ class _OutputWriter:
     def flush_service(self, service: str) -> None:
         """Flush buffered lines for service atomically when using group buffering."""
         with self._lock:
-            entries = self._buffered.pop(service, [])
-            if not entries:
-                return
-            for ts, line in entries:
-                formatted = self._format_service_line(service, line, ts=ts)
-                self._stream.write(formatted + "\n")
-            self._stream.flush()
+            self._flush_service_unlocked(service)
 
     def write_system(self, message: str, color_code: str = CYAN) -> None:
         """Emit a runner lifecycle status message."""
@@ -158,7 +203,9 @@ class _OutputWriter:
         """Emit a diagnostic debug line when verbose mode is active."""
         if not self._verbose:
             return
-        self.write_system(f"[debug] {message}", DIM)
+        from devup.diagnostics import redact_text
+
+        self.write_system(f"[debug] {redact_text(message)}", DIM)
 
 
 def _expand_dependencies(config: WorkspaceConfig, initial_targets: list[str]) -> list[str]:
@@ -307,8 +354,23 @@ def run_tasks(
 
     log_handle: TextIO | None = None
     if opts.save_logs is not None and not opts.dry_run:
-        opts.save_logs.parent.mkdir(parents=True, exist_ok=True)
-        log_handle = opts.save_logs.open("a", encoding="utf-8")
+        try:
+            opts.save_logs.parent.mkdir(parents=True, exist_ok=True)
+            log_handle = opts.save_logs.open("a", encoding="utf-8")
+        except OSError as exc:
+            err_msg = f"Failed to open log file '{opts.save_logs}': {exc}"
+            out.write(style(f"[devup] {err_msg}\n", RED, enabled=use_color))
+            out.flush()
+            return [
+                TaskResult(
+                    name=name,
+                    exit_code=1,
+                    duration_seconds=0.0,
+                    status="error",
+                    error=err_msg,
+                )
+                for name in ordered_names
+            ]
 
     pad_width = min(24, max(len(name) for name in ordered_names))
     colors = assign_service_colors(ordered_names, enabled=use_color)
@@ -322,6 +384,8 @@ def run_tasks(
         only_services=only_set,
         exclude_services=exclude_set,
         buffer_mode=opts.buffer_mode,
+        group_buffer_limit=opts.group_buffer_limit,
+        group_buffer_max_bytes=opts.group_buffer_max_bytes,
         log_file=log_handle,
         verbose=opts.verbose or os.environ.get("DEVUP_DEBUG") in ("1", "true", "yes"),
     )
@@ -525,6 +589,7 @@ def run_tasks(
             proc = managed.proc
             pattern = ready_regexes[name]
             has_network_probe = bool(task.ready_url or task.ready_tcp)
+            has_readiness = (pattern is not None) or has_network_probe
             pattern_event = threading.Event()
             if pattern is None:
                 pattern_event.set()
@@ -532,7 +597,7 @@ def run_tasks(
             if not has_network_probe:
                 probe_event.set()
             attempt_done = threading.Event()
-            probe_timed_out = threading.Event()
+            readiness_timed_out = threading.Event()
 
             def maybe_mark_ready() -> None:
                 if pattern_event.is_set() and probe_event.is_set() and not ready_events[name].is_set():
@@ -541,36 +606,77 @@ def run_tasks(
             def pump_output(active_proc: subprocess.Popen[str] = proc) -> None:
                 if active_proc.stdout is None:
                     return
+
+                def emit_line(cleaned: str) -> None:
+                    writer.write_line(name, cleaned)
+                    if pattern is not None and not pattern_event.is_set():
+                        if pattern.search(cleaned):
+                            pattern_event.set()
+                            maybe_mark_ready()
+
                 try:
-                    for raw_line in active_proc.stdout:
-                        cleaned = raw_line.rstrip("\r\n")
-                        writer.write_line(name, cleaned)
-                        if pattern is not None and not pattern_event.is_set():
-                            if pattern.search(cleaned):
-                                pattern_event.set()
-                                maybe_mark_ready()
+                    raw_buf = getattr(active_proc.stdout, "buffer", None)
+                    if raw_buf is not None and hasattr(raw_buf, "read1"):
+                        decoder = codecs.getincrementaldecoder("utf-8")("replace")
+                        pending = ""
+                        while True:
+                            chunk = raw_buf.read1(8192)
+                            if not chunk:
+                                pending += decoder.decode(b"", final=True)
+                                break
+                            pending += decoder.decode(chunk, final=False)
+                            while True:
+                                nl = pending.find("\n")
+                                if nl != -1:
+                                    emit_line(pending[:nl].rstrip("\r"))
+                                    pending = pending[nl + 1 :]
+                                elif len(pending) >= MAX_LINE_CHARS:
+                                    emit_line(pending[:MAX_LINE_CHARS])
+                                    pending = pending[MAX_LINE_CHARS:]
+                                else:
+                                    break
+                        if pending:
+                            for part in pending.split("\n"):
+                                emit_line(part.rstrip("\r"))
+                    else:
+                        for raw_line in active_proc.stdout:
+                            emit_line(raw_line.rstrip("\r\n"))
                 except (ValueError, OSError):
                     pass
 
-            def run_network_probe() -> None:
+            def run_readiness_monitor() -> None:
                 deadline = start + task.ready_timeout
-                targets_desc = " & ".join(
+                net_desc = " & ".join(
                     p for p in (task.ready_tcp and f"tcp://{task.ready_tcp}", task.ready_url) if p
                 )
+                probe_announced = not has_network_probe
                 while not stop_event.is_set() and not attempt_done.is_set():
-                    tcp_ok = probe_tcp(task.ready_tcp) if task.ready_tcp else True
-                    http_ok = probe_http(task.ready_url) if task.ready_url else True
-                    if tcp_ok and http_ok:
-                        probe_event.set()
-                        writer.write_line(
-                            name,
-                            style(f"ready ({targets_desc})", GREEN, enabled=use_color),
-                        )
+                    if has_network_probe and not probe_event.is_set():
+                        tcp_ok = probe_tcp(task.ready_tcp) if task.ready_tcp else True
+                        http_ok = probe_http(task.ready_url) if task.ready_url else True
+                        if tcp_ok and http_ok:
+                            probe_event.set()
+                            if not probe_announced:
+                                probe_announced = True
+                                writer.write_line(
+                                    name,
+                                    style(f"ready ({net_desc})", GREEN, enabled=use_color),
+                                )
+                    if pattern_event.is_set() and probe_event.is_set():
                         maybe_mark_ready()
                         return
                     if time.monotonic() >= deadline:
-                        probe_timed_out.set()
+                        readiness_timed_out.set()
                         dep_failed[name] = True
+                        pending_parts: list[str] = []
+                        if has_network_probe and not probe_event.is_set():
+                            if task.ready_tcp:
+                                pending_parts.append(f"tcp://{task.ready_tcp}")
+                            if task.ready_url:
+                                pending_parts.append(task.ready_url)
+                        if pattern is not None and not pattern_event.is_set():
+                            pending_parts.append(f"pattern /{task.ready_pattern}/")
+                        targets_desc = " & ".join(pending_parts) or "readiness"
                         writer.write_line(
                             name,
                             style(
@@ -588,14 +694,14 @@ def run_tasks(
                         else:
                             terminate_managed_process(managed, timeout=shutdown_timeout)
                         return
-                    time.sleep(0.15)
+                    time.sleep(0.05 if pattern is not None and probe_event.is_set() else 0.15)
 
             reader = threading.Thread(target=pump_output, name=f"devup-log-{name}", daemon=True)
             reader.start()
             probe_thread: threading.Thread | None = None
-            if has_network_probe:
+            if has_readiness:
                 probe_thread = threading.Thread(
-                    target=run_network_probe,
+                    target=run_readiness_monitor,
                     name=f"devup-probe-{name}",
                     daemon=True,
                 )
@@ -655,19 +761,29 @@ def run_tasks(
 
             exit_code = proc.returncode if proc.returncode is not None else 1
             duration = time.monotonic() - start
+            readiness_satisfied = pattern_event.is_set() and probe_event.is_set()
 
             if restart_requested and not stop_event.is_set():
                 writer.flush_service(name)
-                ready_events[name].set()
                 env, _ = _build_task_env(config, task, workspace_dotenv)
                 continue
 
-            if probe_timed_out.is_set():
+            early_readiness_exit = False
+            if readiness_timed_out.is_set():
                 status = "failed"
                 exit_code = exit_code if exit_code != 0 else 1
                 dep_failed[name] = True
             elif interrupted_event.is_set() or (stop_event.is_set() and exit_code != 0):
                 status = "stopped"
+                if not ready_events[name].is_set():
+                    dep_failed[name] = True
+            elif has_readiness and not readiness_satisfied:
+                early_readiness_exit = True
+                status = "failed"
+                raw_exit_code = exit_code
+                exit_code = exit_code if exit_code != 0 else 1
+                if not is_watched:
+                    dep_failed[name] = True
             elif exit_code == 0:
                 status = "ok"
             else:
@@ -676,7 +792,8 @@ def run_tasks(
                     dep_failed[name] = True
 
             writer.flush_service(name)
-            ready_events[name].set()
+            if not is_watched or stop_event.is_set() or status == "ok":
+                ready_events[name].set()
             results_map[name] = TaskResult(
                 name=name,
                 exit_code=exit_code,
@@ -697,10 +814,15 @@ def run_tasks(
                     force_visible=True,
                 )
             else:
+                exit_note = (
+                    f"exited with code {raw_exit_code} before becoming ready ({duration:.2f}s)"
+                    if early_readiness_exit
+                    else f"exited with code {exit_code} ({duration:.2f}s)"
+                )
                 writer.write_line(
                     name,
                     style(
-                        f"exited with code {exit_code} ({duration:.2f}s) — cmd: `{task.command}` @ {task.cwd or config.root}",
+                        f"{exit_note} — cmd: `{task.command}` @ {task.cwd or config.root}",
                         RED,
                         enabled=use_color,
                     ),
@@ -716,6 +838,9 @@ def run_tasks(
                     )
 
             if not is_watched or stop_event.is_set():
+                if not ready_events[name].is_set():
+                    dep_failed[name] = True
+                    ready_events[name].set()
                 break
 
             writer.write_line(
@@ -762,7 +887,10 @@ def run_tasks(
         ordered_results = [results_map[name] for name in ordered_names if name in results_map]
         _print_summary(writer, ordered_results, use_color, interrupted_event.is_set())
         if log_handle is not None:
-            log_handle.close()
+            try:
+                log_handle.close()
+            except OSError:
+                pass
 
     return ordered_results
 

@@ -19,11 +19,6 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
         python-version: ["3.11", "3.12", "3.13", "3.14"]
-        exclude:
-          - os: macos-latest
-            python-version: "3.12"
-          - os: macos-latest
-            python-version: "3.13"
 
     steps:
       - name: Checkout repository
@@ -36,6 +31,10 @@ jobs:
 
       - name: Run unit tests
         run: python -W error -m unittest discover -s tests -v
+
+      - name: Run release consistency preflight check
+        if: matrix.python-version == '3.12' && matrix.os != 'macos-latest'
+        run: python -W error scripts/check_release.py
 
       - name: Enforce Python test coverage threshold
         if: matrix.python-version == '3.12' && matrix.os != 'macos-latest'
@@ -133,9 +132,6 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
         node-version: ["20", "22"]
-        exclude:
-          - os: macos-latest
-            node-version: "20"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -159,3 +155,44 @@ jobs:
           devup --version
           devup -C ../../examples/fastapi-react list --json > /dev/null
           npm uninstall -g @devup-cli/devup
+
+  integration-fixtures:
+    name: Real integration fixtures (Ubuntu)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+      - name: Provision pinned task, just, and mise toolchains
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          go install github.com/go-task/task/v3/cmd/task@v3.42.1
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "https://github.com/casey/just/releases/download/1.40.0/just-1.40.0-x86_64-unknown-linux-musl.tar.gz" -o /tmp/just.tar.gz
+          tar -xzf /tmp/just.tar.gz -C "$HOME/.local/bin" just
+          curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "https://github.com/jdx/mise/releases/download/v2025.4.12/mise-v2025.4.12-linux-x64.tar.gz" -o /tmp/mise.tar.gz
+          tar -xzf /tmp/mise.tar.gz -C /tmp
+          cp /tmp/mise/bin/mise "$HOME/.local/bin/mise"
+          chmod +x "$HOME/.local/bin/just" "$HOME/.local/bin/mise"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Verify required toolchains are available
+        run: |
+          cargo --version
+          go version
+          task --version
+          mise --version
+          make --version
+          just --version
+      - name: Run real integration fixture tests (strict, no skips)
+        env:
+          DEVUP_REQUIRE_INTEGRATIONS: "1"
+        run: python -W error -m unittest discover -s tests/integration -v

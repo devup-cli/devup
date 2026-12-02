@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Node.js Runtime (`@devup-cli/devup`):** Zero-dependency Node.js 20+ implementation with `devup` / `devup-node` binaries and cross-runtime parity suite.
+- **Broadened Discovery:** Added scanners for `Cargo.toml` (workspaces, bins, examples, metadata scripts), `go.mod` / `go.work` (`cmd/` entrypoints, build/test/vet), `Taskfile.yml`, and `mise.toml`.
+- **Log Filtering & Capture:** Added `--only`, `--exclude`, bounded `--buffer group`, `--save-logs`, and `-v`/`--verbose`/`DEVUP_DEBUG=1` redacted trace output.
+- **Release & CI Hardening:** Added `scripts/check_release.py` preflight version consistency check, `scripts/update_release_manifests.py` for post-publish Homebrew/Scoop checksum updates, verified npm tarball artifact handoff in `publish.yml`, and genuine integration fixtures in `tests/integration/`.
+
+### Fixed
+- **Readiness Lifecycle:** Prevented watch-mode restarts and early zero-code exits from prematurely releasing downstream dependencies before readiness checks pass; enforced `ready_timeout` universally across `ready_pattern`, `ready_url`, `ready_tcp`, and combined probes.
+- **Logging & Error Handling:** Bounded `--buffer group` memory growth, hardened `--save-logs` error handling and Node.js writable stream error listeners, and redacted verbose/debug output.
+- **Configuration & TOML Conformance:** Aligned `ready_url` validation across Python and Node.js (rejecting invalid ports, missing hosts, malformed IPv6, and embedded credentials) and fixed Node.js `toml.mjs` conformance gaps (prototype keys, table redefinition, inline table immutability, number underscores/leading zeros, and Unicode surrogates).
+
 ## [0.3.0] - 2026-11-27
 
 ### Added

@@ -102,7 +102,7 @@ export async function snapshotWindowsDescendants(rootPid) {
  * Pure Windows fallback (zero Python dependency) using PowerShell + Win32
  * CreateToolhelp32Snapshot / TerminateProcess when taskkill and CIM are unavailable.
  */
-async function psToolhelpKillTree(rootPid) {
+export async function psToolhelpKillTree(rootPid) {
   if (process.platform !== "win32" || !rootPid) return false;
   const cs = `
 using System;
@@ -237,11 +237,21 @@ export function scheduleDescendantSnapshot(managed) {
     });
 }
 
-export async function terminateManagedProcess(managed, timeoutSeconds, forceImmediately = false) {
+export async function terminateManagedProcess(
+  managed,
+  timeoutSeconds,
+  forceImmediately = false,
+  testHooks = null
+) {
   const proc = managed.proc;
   if (!managed.pid) return;
 
   if (process.platform === "win32") {
+    const execQuick = testHooks?.runQuick || runQuick;
+    const snapDesc = testHooks?.snapshotWindowsDescendants || snapshotWindowsDescendants;
+    const toolhelpKill = testHooks?.psToolhelpKillTree || psToolhelpKillTree;
+    const skipTaskkill = testHooks?.taskkillUnavailable ?? taskkillUnavailable;
+
     if (!forceImmediately && !managed.exited && timeoutSeconds > 0) {
       await Promise.race([
         managed.exitPromise,
@@ -251,17 +261,17 @@ export async function terminateManagedProcess(managed, timeoutSeconds, forceImme
 
     // 1. Standard Windows tree termination via taskkill /F /T.
     let treeKilled = false;
-    if (!taskkillUnavailable) {
-      const tk = await runQuick("taskkill", ["/F", "/T", "/PID", String(managed.pid)], 1200);
+    if (!skipTaskkill) {
+      const tk = await execQuick("taskkill", ["/F", "/T", "/PID", String(managed.pid)], 1200);
       treeKilled = tk.ok;
-      if (!tk.ok && /user name or password is incorrect/i.test(tk.stderr)) {
+      if (!testHooks && !tk.ok && /user name or password is incorrect/i.test(tk.stderr)) {
         taskkillUnavailable = true;
       }
     }
 
     // 2. If taskkill failed (e.g. restricted sandbox token or exited parent), sweep descendants.
     if (!treeKilled) {
-      const cimPids = await snapshotWindowsDescendants(managed.pid);
+      const cimPids = await snapDesc(managed.pid);
       for (const p of cimPids) managed.knownDescendants.add(p);
 
       if (managed.knownDescendants.size > 0) {
@@ -273,7 +283,7 @@ export async function terminateManagedProcess(managed, timeoutSeconds, forceImme
           }
         }
       } else {
-        await psToolhelpKillTree(managed.pid);
+        await toolhelpKill(managed.pid);
       }
     }
 

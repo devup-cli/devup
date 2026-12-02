@@ -42,28 +42,6 @@ def bump_version(new_version: str, root: Path = ROOT) -> list[Path]:
         init_py.write_text(new_init, encoding="utf-8")
         updated.append(init_py)
 
-    scoop = root / "packaging" / "scoop" / "devup.json"
-    if scoop.is_file():
-        data = json.loads(scoop.read_text(encoding="utf-8"))
-        data["version"] = new_version
-        data["url"] = (
-            f"https://github.com/devup-cli/devup/releases/download/v{new_version}/devup.pyz"
-        )
-        scoop.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-        updated.append(scoop)
-
-    formula = root / "packaging" / "homebrew" / "devup-cli.rb"
-    if formula.is_file():
-        rb_text = formula.read_text(encoding="utf-8")
-        new_rb = re.sub(
-            r"devup_cli-[0-9A-Za-z_.-]+\.tar\.gz",
-            f"devup_cli-{new_version}.tar.gz",
-            rb_text,
-        )
-        if new_rb != rb_text:
-            formula.write_text(new_rb, encoding="utf-8")
-            updated.append(formula)
-
     pkg_json = root / "packages" / "npm" / "package.json"
     if pkg_json.is_file():
         pkg_data = json.loads(pkg_json.read_text(encoding="utf-8"))

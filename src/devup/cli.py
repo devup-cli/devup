@@ -660,8 +660,10 @@ def main(argv: Sequence[str] | None = None, stream: TextIO | None = None) -> int
 
     if command in ("list", "ls"):
         if (args.verbose or os.environ.get("DEVUP_DEBUG") in ("1", "true", "yes")) and not args.json:
+            from devup.diagnostics import redact_text
+
             for ev in config.debug_events:
-                out.write(style(f"[devup:debug] {ev}\n", DIM, enabled=use_color))
+                out.write(style(f"[devup:debug] {redact_text(ev)}\n", DIM, enabled=use_color))
         return _print_list(config, out, use_color, as_json=args.json)
 
     if command == "init":

@@ -1,0 +1,3 @@
+[tasks.hello]
+description = "Print hello from mise"
+run = "echo MISE_HELLO_OK"

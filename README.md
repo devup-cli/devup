@@ -10,19 +10,30 @@
 [![Python](https://img.shields.io/pypi/pyversions/devup-cli)](https://pypi.org/project/devup-cli/)
 [![License](https://img.shields.io/github/license/devup-cli/devup)](LICENSE)
 
-**Zero-dependency Stop opening multiple terminals. Discover, start, and manage your entire local development stack with one command.**
+**One command. Your entire development stack.**
 
-`devup` scans your repository for runnable scripts and services across `devup.toml`, `package.json`, `pyproject.toml`, `Cargo.toml`, `go.mod` / `go.work`, `Taskfile.yml`, `mise.toml`, `pom.xml` (Maven), `build.gradle(.kts)` (Gradle), `Justfile`, `Makefile`, and `docker-compose.yml`, then runs one or many of them concurrently with color-coded prefixed logs and clean process-tree shutdown on `Ctrl+C`.
+DevUp discovers and runs local development services from a single terminal, with dependency ordering, readable logs, and clean process-tree shutdown on `Ctrl+C`.
+
+`devup` scans your repository for runnable scripts and services across `devup.toml`, `package.json`, `pyproject.toml`, `Cargo.toml` *(unreleased)*, `go.mod` / `go.work` *(unreleased)*, `Taskfile.yml` *(unreleased)*, `mise.toml` *(unreleased)*, `pom.xml` (Maven), `build.gradle(.kts)` (Gradle), `Justfile`, `Makefile`, and `docker-compose.yml`, then runs them concurrently with color-coded `[service]` prefixes.
 
 Try it in 5 seconds with no permanent install:
 
 ```bash
 uvx --from devup-cli devup list
+# or with Node.js 20+ (no Python required)
+npx @devup-cli/devup list
 ```
 
 ![devup terminal demo](assets/demo.gif)
 
-Zero third-party runtime dependencies — pure Python 3.11+ standard library.
+Zero third-party runtime dependencies — available in both pure **Python 3.11+** (`devup-cli`) and **Node.js 20+** (`@devup-cli/devup`).
+
+### Before & After
+
+- **Before:** Open 3–4 terminals, manually `source .env`, wait for Postgres/API ports by eye, and hunt down orphaned child processes on exit.
+- **After:** Run `devup` once. It loads `.env`, checks ports, waits for readiness gates, streams prefixed logs, and cleans up the full process tree on `Ctrl+C`.
+
+> **Note on released vs. unreleased features:** Features tagged `v0.3.0` are published on PyPI and npm. Items marked *(unreleased)* — including Cargo/Go/Taskfile/mise scanners, `--only`/`--exclude`, `--buffer group`, `--save-logs`, and v0.4.0 reliability hardening — are on `main` and targeted for `v0.4.0`.
 
 ## Why `devup`?
 
@@ -33,7 +44,7 @@ Zero third-party runtime dependencies — pure Python 3.11+ standard library.
 | HTTP (`ready_url`) & TCP (`ready_tcp`) startup readiness | Yes | — | — | — | — |
 | Built-in `.env` loading & port conflict pre-check | Yes | — | `.env` only | — | `.env` only |
 | Interactive multi-select picker (`devup pick`) & `--watch` | Yes | — | — | TUI | — |
-| Zero external runtime dependencies | Yes (Python 3.11+) | Needs Node | Yes | Native binary | Native binary |
+| Zero external runtime dependencies | Yes (Python 3.11+ or Node 20+) | Needs Node | Yes | Native binary | Native binary |
 
 ## Features
 
@@ -147,7 +158,9 @@ devup init
 
 ## Configuration (`devup.toml`)
 
-`devup` works out of the box without configuration, and you can add `devup.toml` to define service groups, `.env` files, ports, file watching, startup order, or readiness checks:
+`devup` works out of the box without configuration when you only need to discover and run scripts from `package.json`, `pyproject.toml`, `Makefile`, `Justfile`, Maven, Gradle, or Compose. Add `devup.toml` when you want to define service groups (`default`), `.env` files, ports, file watching, startup order (`depends_on`), or readiness checks (`ready_url`, `ready_tcp`, `ready_pattern`).
+
+> **Security note:** `devup doctor --json` and `-v`/`--verbose` debug output redact secrets and home paths, whereas `--save-logs` writes raw application stdout/stderr as emitted by your services and may contain sensitive information logged by those applications.
 
 ```toml
 default = ["dev"]

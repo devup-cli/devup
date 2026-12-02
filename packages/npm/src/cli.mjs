@@ -4,7 +4,7 @@ import { createInterface } from "node:readline";
 
 import { BOLD, CYAN, DIM, GREEN, RED, YELLOW, style, supportsColor } from "./colors.mjs";
 import { SUPPORTED_SHELLS, generateCompletion } from "./completions.mjs";
-import { runDoctor, validateWorkspace } from "./diagnostics.mjs";
+import { redactText, runDoctor, validateWorkspace } from "./diagnostics.mjs";
 import { discoverWorkspace, resolveTargets } from "./discovery.mjs";
 import { pathExists } from "./fs_utils.mjs";
 import { pickTargets } from "./picker.mjs";
@@ -743,7 +743,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     const verbose = Boolean(args.verbose || debugEnv === "1" || debugEnv === "true" || debugEnv === "yes");
     if (verbose && !args.json) {
       for (const ev of config.debugEvents || []) {
-        out.write(style(`[devup:debug] ${ev}\n`, DIM, { enabled: useColor }));
+        out.write(style(`[devup:debug] ${redactText(ev)}\n`, DIM, { enabled: useColor }));
       }
     }
     return printList(config, out, useColor, args.json);

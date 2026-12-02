@@ -1,0 +1,7 @@
+version: '3'
+
+tasks:
+  hello:
+    desc: Print hello from Taskfile
+    cmds:
+      - echo TASKFILE_HELLO_OK
