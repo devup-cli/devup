@@ -10,7 +10,7 @@
 [![Python](https://img.shields.io/pypi/pyversions/devup-cli)](https://pypi.org/project/devup-cli/)
 [![License](https://img.shields.io/github/license/devup-cli/devup)](LICENSE)
 
-**Zero-dependency polyglot script discovery and multi-service parallel runner.**
+**Zero-dependency Stop opening multiple terminals. Discover, start, and manage your entire local development stack with one command.**
 
 `devup` scans your repository for runnable scripts and services across `devup.toml`, `package.json`, `pyproject.toml`, `Cargo.toml`, `go.mod` / `go.work`, `Taskfile.yml`, `mise.toml`, `pom.xml` (Maven), `build.gradle(.kts)` (Gradle), `Justfile`, `Makefile`, and `docker-compose.yml`, then runs one or many of them concurrently with color-coded prefixed logs and clean process-tree shutdown on `Ctrl+C`.
 
