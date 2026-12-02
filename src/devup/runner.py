@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import codecs
 import os
 import re
 import shlex
@@ -38,6 +39,7 @@ from devup.watcher import diff_snapshots, snapshot_tree
 _SHELL_BUILTINS = frozenset({"echo", "cd", "set", "export", "exit", "true", "false", ":"})
 DEFAULT_GROUP_BUFFER_LIMIT = 2000
 DEFAULT_GROUP_BUFFER_MAX_BYTES = 1024 * 1024
+MAX_LINE_CHARS = 65536
 
 
 @dataclass(slots=True)
@@ -604,14 +606,41 @@ def run_tasks(
             def pump_output(active_proc: subprocess.Popen[str] = proc) -> None:
                 if active_proc.stdout is None:
                     return
+
+                def emit_line(cleaned: str) -> None:
+                    writer.write_line(name, cleaned)
+                    if pattern is not None and not pattern_event.is_set():
+                        if pattern.search(cleaned):
+                            pattern_event.set()
+                            maybe_mark_ready()
+
                 try:
-                    for raw_line in active_proc.stdout:
-                        cleaned = raw_line.rstrip("\r\n")
-                        writer.write_line(name, cleaned)
-                        if pattern is not None and not pattern_event.is_set():
-                            if pattern.search(cleaned):
-                                pattern_event.set()
-                                maybe_mark_ready()
+                    raw_buf = getattr(active_proc.stdout, "buffer", None)
+                    if raw_buf is not None and hasattr(raw_buf, "read1"):
+                        decoder = codecs.getincrementaldecoder("utf-8")("replace")
+                        pending = ""
+                        while True:
+                            chunk = raw_buf.read1(8192)
+                            if not chunk:
+                                pending += decoder.decode(b"", final=True)
+                                break
+                            pending += decoder.decode(chunk, final=False)
+                            while True:
+                                nl = pending.find("\n")
+                                if nl != -1:
+                                    emit_line(pending[:nl].rstrip("\r"))
+                                    pending = pending[nl + 1 :]
+                                elif len(pending) >= MAX_LINE_CHARS:
+                                    emit_line(pending[:MAX_LINE_CHARS])
+                                    pending = pending[MAX_LINE_CHARS:]
+                                else:
+                                    break
+                        if pending:
+                            for part in pending.split("\n"):
+                                emit_line(part.rstrip("\r"))
+                    else:
+                        for raw_line in active_proc.stdout:
+                            emit_line(raw_line.rstrip("\r\n"))
                 except (ValueError, OSError):
                     pass
 

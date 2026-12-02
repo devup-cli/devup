@@ -269,6 +269,28 @@ class V040ReliabilityTests(unittest.TestCase):
             self.assertEqual(res_bytes[0].status, "ok")
             self.assertIn(big_line, stream_bytes.getvalue())
 
+            # Very large newline-free output (150 KiB)
+            cfg_no_nl = WorkspaceConfig(
+                root=root,
+                tasks={
+                    "nonl": Task(
+                        name="nonl",
+                        command=f'"{sys.executable}" -c "import sys; sys.stdout.write(\'Z\' * 150000); sys.stdout.flush()"',
+                        source="test",
+                        cwd=root,
+                    ),
+                },
+            )
+            stream_no_nl = io.StringIO()
+            res_no_nl = run_tasks(
+                cfg_no_nl,
+                ["nonl"],
+                RunOptions(color=False, port_check=False, buffer_mode="group", group_buffer_max_bytes=4096),
+                stream=stream_no_nl,
+            )
+            self.assertEqual(res_no_nl[0].status, "ok")
+            self.assertGreaterEqual(stream_no_nl.getvalue().count("Z"), 150000)
+
     def test_c2_invalid_save_logs_path_returns_error_cleanly(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

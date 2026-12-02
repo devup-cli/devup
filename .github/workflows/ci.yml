@@ -170,12 +170,19 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.22"
-      - name: Provision task, just, and mise toolchains
+      - name: Provision pinned task, just, and mise toolchains
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          go install github.com/go-task/task/v3/cmd/task@latest
+          mkdir -p "$HOME/.local/bin"
+          go install github.com/go-task/task/v3/cmd/task@v3.42.1
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-          curl --proto '=https' --tlsv1.2 -sSf https://just.systems/install.sh | bash -s -- --to "$HOME/.local/bin"
-          curl -fsSL https://mise.run | sh
+          curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "https://github.com/casey/just/releases/download/1.40.0/just-1.40.0-x86_64-unknown-linux-musl.tar.gz" -o /tmp/just.tar.gz
+          tar -xzf /tmp/just.tar.gz -C "$HOME/.local/bin" just
+          curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "https://github.com/jdx/mise/releases/download/v2025.4.12/mise-v2025.4.12-linux-x64.tar.gz" -o /tmp/mise.tar.gz
+          tar -xzf /tmp/mise.tar.gz -C /tmp
+          cp /tmp/mise/bin/mise "$HOME/.local/bin/mise"
+          chmod +x "$HOME/.local/bin/just" "$HOME/.local/bin/mise"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Verify required toolchains are available
         run: |

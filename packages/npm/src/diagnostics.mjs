@@ -1,4 +1,4 @@
-import { accessSync, constants, readFileSync } from "node:fs";
+import { accessSync, constants, readFileSync, readdirSync } from "node:fs";
 import os from "node:os";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
 
@@ -356,14 +356,56 @@ export function detectCliInstallations() {
   return found;
 }
 
+function buildPathToolLookup() {
+  const pathVar = process.env.PATH || process.env.Path || "";
+  const dirs = pathVar.split(delimiter).filter(Boolean);
+  const isWin = process.platform === "win32";
+  const pathExts = isWin
+    ? (process.env.PATHEXT || ".COM;.EXE;.BAT;.CMD")
+        .split(";")
+        .map((e) => e.trim().toLowerCase())
+        .filter(Boolean)
+    : [""];
+
+  const dirEntries = [];
+  for (const dir of dirs) {
+    try {
+      const names = readdirSync(dir);
+      const set = new Set(isWin ? names.map((n) => n.toLowerCase()) : names);
+      dirEntries.push({ dir, set });
+    } catch {
+      // Directory missing or unreadable
+    }
+  }
+
+  return (binary) => {
+    const lower = isWin ? binary.toLowerCase() : binary;
+    const candidates = isWin
+      ? pathExts.some((ext) => lower.endsWith(ext))
+        ? [lower]
+        : [lower, ...pathExts.map((ext) => `${lower}${ext}`)]
+      : [binary];
+    for (const { dir, set } of dirEntries) {
+      for (const cand of candidates) {
+        if (set.has(cand)) {
+          const full = join(dir, cand);
+          if (isFile(full)) return full;
+        }
+      }
+    }
+    return null;
+  };
+}
+
 export async function runDoctor(root, { online = false, scanWorkspaces = true } = {}) {
   const resolvedRoot = resolve(root);
   const validation = validateWorkspace(resolvedRoot, scanWorkspaces);
   const config = discoverWorkspace(resolvedRoot, scanWorkspaces);
+  const lookupTool = buildPathToolLookup();
 
   const runners = {};
   for (const tool of TOOL_BINARIES) {
-    const found = which(tool);
+    const found = lookupTool(tool);
     runners[tool] = {
       available: found !== null,
       path: found ? redactPath(found) : null,

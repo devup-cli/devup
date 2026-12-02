@@ -1,6 +1,6 @@
 import { createWriteStream, mkdirSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
-import { createInterface } from "node:readline";
+import { StringDecoder } from "node:string_decoder";
 
 import { BOLD, CYAN, DIM, GREEN, RED, YELLOW, assignServiceColors, style, supportsColor } from "./colors.mjs";
 import { redactText } from "./diagnostics.mjs";
@@ -32,6 +32,7 @@ function formatTimestamp() {
 const SHELL_BUILTINS = new Set(["echo", "cd", "set", "export", "exit", "true", "false", ":"]);
 export const DEFAULT_GROUP_BUFFER_LIMIT = 2000;
 export const DEFAULT_GROUP_BUFFER_MAX_BYTES = 1024 * 1024;
+export const MAX_LINE_CHARS = 65536;
 
 class OutputWriter {
   constructor(
@@ -93,6 +94,7 @@ class OutputWriter {
   }
 
   disableLogStream(reason) {
+    this._logBackpressured = false;
     if (this._logStream) {
       try {
         this._logStream.destroy();
@@ -101,22 +103,33 @@ class OutputWriter {
       }
       this._logStream = null;
     }
+    this._notifyDrainWaiters();
     if (reason && !this.logWriteError) {
       this.logWriteError = reason;
-      this._stream.write(
+      this._writeToStream(
         `${style(`[devup] Log file write error (disabling --save-logs): ${reason}`, RED, { enabled: this._useColor })}\n`
       );
     }
   }
 
   _writeToStream(text) {
-    const ok = this._stream.write(text);
+    let ok = true;
+    try {
+      ok = this._stream.write(text);
+    } catch {
+      this._streamBackpressured = false;
+      this._notifyDrainWaiters();
+      return true;
+    }
     if (ok === false && !this._streamBackpressured && typeof this._stream.once === "function") {
       this._streamBackpressured = true;
-      this._stream.once("drain", () => {
+      const clearStream = () => {
         this._streamBackpressured = false;
         this._notifyDrainWaiters();
-      });
+      };
+      this._stream.once("drain", clearStream);
+      this._stream.once("error", clearStream);
+      this._stream.once("close", clearStream);
     }
     return ok;
   }
@@ -128,14 +141,33 @@ class OutputWriter {
     }
   }
 
+  clearBackpressure() {
+    this._streamBackpressured = false;
+    this._logBackpressured = false;
+    const waiters = this._drainWaiters.splice(0);
+    for (const resolve of waiters) resolve();
+  }
+
   needsDrain() {
     return this._streamBackpressured || this._logBackpressured;
   }
 
-  waitForDrain() {
+  waitForDrain(timeoutMs = 250) {
     if (!this.needsDrain()) return Promise.resolve();
     return new Promise((resolve) => {
-      this._drainWaiters.push(resolve);
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        this._streamBackpressured = false;
+        this._logBackpressured = false;
+        done();
+      }, timeoutMs);
+      this._drainWaiters.push(done);
     });
   }
 
@@ -145,10 +177,13 @@ class OutputWriter {
         const ok = this._logStream.write(`${ts} ${tag} ${line}\n`);
         if (ok === false && !this._logBackpressured && typeof this._logStream.once === "function") {
           this._logBackpressured = true;
-          this._logStream.once("drain", () => {
+          const clearLog = () => {
             this._logBackpressured = false;
             this._notifyDrainWaiters();
-          });
+          };
+          this._logStream.once("drain", clearLog);
+          this._logStream.once("error", clearLog);
+          this._logStream.once("close", clearLog);
         }
       } catch (err) {
         this.disableLogStream(err.message);
@@ -698,26 +733,62 @@ export async function runTasks(config, targets, options = {}, stream = process.s
       const handleOutputStream = (readable) => {
         if (!readable) return Promise.resolve();
         return new Promise((resolve) => {
-          const rl = createInterface({ input: readable, crlfDelay: Infinity });
-          rl.on("line", (line) => {
+          const decoder = new StringDecoder("utf8");
+          let pending = "";
+          let closed = false;
+
+          const emitLine = (line) => {
             writer.writeLine(name, line);
             if (pattern !== null && !patternOk && pattern.test(line)) {
               patternOk = true;
               maybeMarkReady();
             }
-            if (writer.needsDrain()) {
-              rl.pause();
+          };
+
+          const drainPending = () => {
+            while (true) {
+              const nl = pending.indexOf("\n");
+              if (nl !== -1) {
+                emitLine(pending.slice(0, nl).replace(/\r$/, ""));
+                pending = pending.slice(nl + 1);
+              } else if (pending.length >= MAX_LINE_CHARS) {
+                emitLine(pending.slice(0, MAX_LINE_CHARS));
+                pending = pending.slice(MAX_LINE_CHARS);
+              } else {
+                break;
+              }
+            }
+          };
+
+          const finish = () => {
+            if (closed) return;
+            closed = true;
+            pending += decoder.end();
+            drainPending();
+            if (pending) {
+              emitLine(pending.replace(/\r$/, ""));
+              pending = "";
+            }
+            resolve();
+          };
+
+          readable.on("data", (chunk) => {
+            pending += typeof chunk === "string" ? chunk : decoder.write(chunk);
+            drainPending();
+            if (writer.needsDrain() && typeof readable.pause === "function") {
+              readable.pause();
               writer.waitForDrain().then(() => {
                 try {
-                  rl.resume();
+                  if (!closed && typeof readable.resume === "function") readable.resume();
                 } catch {
                   // Ignore if already closed
                 }
               });
             }
           });
-          rl.once("close", resolve);
-          rl.once("error", resolve);
+          readable.once("end", finish);
+          readable.once("close", finish);
+          readable.once("error", finish);
         });
       };
 
@@ -820,6 +891,7 @@ export async function runTasks(config, targets, options = {}, stream = process.s
       }
 
       attemptDone = true;
+      writer.clearBackpressure();
       await Promise.all([
         probePromise,
         Promise.race([stdoutDone, sleep(1000)]),

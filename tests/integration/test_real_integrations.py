@@ -84,42 +84,54 @@ class IntegrationFixtureTests(unittest.TestCase):
     def test_cargo_real_execution(self) -> None:
         self._require_tool("cargo", "cargo toolchain")
         proj = FIXTURES / "cargo_app"
-        res = _run_py(["--no-color", "run", "run"], proj, timeout=120)
-        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertIn("CARGO_FIXTURE_READY", res.stdout)
+        for label, runner in (("python", _run_py), ("node", _run_node)):
+            with self.subTest(runtime=label):
+                res = runner(["--no-color", "run", "run"], proj, timeout=120)
+                self.assertEqual(res.returncode, 0, f"{label}: {res.stdout}\n{res.stderr}")
+                self.assertIn("CARGO_FIXTURE_READY", res.stdout)
 
     def test_go_mod_and_go_work_real_execution(self) -> None:
         self._require_tool("go", "go toolchain")
-        res_mod = _run_py(["--no-color", "run:api"], FIXTURES / "go_mod_app", timeout=60)
-        self.assertEqual(res_mod.returncode, 0, res_mod.stdout + res_mod.stderr)
-        self.assertIn("GO_MOD_FIXTURE_READY", res_mod.stdout)
+        for label, runner in (("python", _run_py), ("node", _run_node)):
+            with self.subTest(runtime=label):
+                res_mod = runner(["--no-color", "run:api"], FIXTURES / "go_mod_app", timeout=60)
+                self.assertEqual(res_mod.returncode, 0, f"{label}: {res_mod.stdout}\n{res_mod.stderr}")
+                self.assertIn("GO_MOD_FIXTURE_READY", res_mod.stdout)
 
-        res_work = _run_py(["--no-color", "svc_a:build", "svc_b:build"], FIXTURES / "go_work_app", timeout=60)
-        self.assertEqual(res_work.returncode, 0, res_work.stdout + res_work.stderr)
+                res_work = runner(["--no-color", "svc_a:build", "svc_b:build"], FIXTURES / "go_work_app", timeout=60)
+                self.assertEqual(res_work.returncode, 0, f"{label}: {res_work.stdout}\n{res_work.stderr}")
 
     def test_taskfile_real_execution(self) -> None:
         self._require_tool("task", "task (Taskfile) binary")
-        res = _run_py(["--no-color", "hello"], FIXTURES / "taskfile_app")
-        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertIn("TASKFILE_HELLO_OK", res.stdout)
+        for label, runner in (("python", _run_py), ("node", _run_node)):
+            with self.subTest(runtime=label):
+                res = runner(["--no-color", "hello"], FIXTURES / "taskfile_app")
+                self.assertEqual(res.returncode, 0, f"{label}: {res.stdout}\n{res.stderr}")
+                self.assertIn("TASKFILE_HELLO_OK", res.stdout)
 
     def test_mise_real_execution(self) -> None:
         self._require_tool("mise", "mise binary")
-        res = _run_py(["--no-color", "hello"], FIXTURES / "mise_app")
-        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertIn("MISE_HELLO_OK", res.stdout)
+        for label, runner in (("python", _run_py), ("node", _run_node)):
+            with self.subTest(runtime=label):
+                res = runner(["--no-color", "hello"], FIXTURES / "mise_app")
+                self.assertEqual(res.returncode, 0, f"{label}: {res.stdout}\n{res.stderr}")
+                self.assertIn("MISE_HELLO_OK", res.stdout)
 
     def test_makefile_real_execution(self) -> None:
         self._require_tool("make", "make binary")
-        res = _run_py(["--no-color", "hello"], FIXTURES / "makefile_app")
-        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertIn("MAKEFILE_HELLO_OK", res.stdout)
+        for label, runner in (("python", _run_py), ("node", _run_node)):
+            with self.subTest(runtime=label):
+                res = runner(["--no-color", "hello"], FIXTURES / "makefile_app")
+                self.assertEqual(res.returncode, 0, f"{label}: {res.stdout}\n{res.stderr}")
+                self.assertIn("MAKEFILE_HELLO_OK", res.stdout)
 
     def test_justfile_real_execution(self) -> None:
         self._require_tool("just", "just binary")
-        res = _run_py(["--no-color", "hello"], FIXTURES / "justfile_app")
-        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertIn("JUSTFILE_HELLO_OK", res.stdout)
+        for label, runner in (("python", _run_py), ("node", _run_node)):
+            with self.subTest(runtime=label):
+                res = runner(["--no-color", "hello"], FIXTURES / "justfile_app")
+                self.assertEqual(res.returncode, 0, f"{label}: {res.stdout}\n{res.stderr}")
+                self.assertIn("JUSTFILE_HELLO_OK", res.stdout)
 
 
 if __name__ == "__main__":

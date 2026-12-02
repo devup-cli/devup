@@ -284,7 +284,8 @@ class ExamplesAndPackagingTests(unittest.TestCase):
 
     def test_scoop_manifest_and_homebrew_formula_integrity(self) -> None:
         scoop_data = json.loads((REPO_ROOT / "packaging" / "scoop" / "devup.json").read_text(encoding="utf-8"))
-        self.assertEqual(scoop_data["version"], __version__)
+        self.assertRegex(scoop_data["version"], r"^\d+\.\d+\.\d+")
+        self.assertIn(f"/v{scoop_data['version']}/devup.pyz", scoop_data["url"])
         self.assertIn("python", scoop_data["depends"])
         self.assertIn("3.11", scoop_data["notes"])
         self.assertRegex(scoop_data["hash"], r"^[0-9a-f]{64}$")
@@ -293,7 +294,7 @@ class ExamplesAndPackagingTests(unittest.TestCase):
         self.assertIn("@('@echo off', 'python \"%~dp0devup.pyz\" %*')", pre_install)
 
         formula = (REPO_ROOT / "packaging" / "homebrew" / "devup-cli.rb").read_text(encoding="utf-8")
-        self.assertIn(f"devup_cli-{__version__}.tar.gz", formula)
+        self.assertRegex(formula, r"devup_cli-\d+\.\d+\.\d+\.tar\.gz")
         self.assertIn('depends_on "python@3.12"', formula)
         self.assertRegex(formula, r'sha256 "[0-9a-f]{64}"')
 
@@ -301,21 +302,25 @@ class ExamplesAndPackagingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             (root / "src" / "devup").mkdir(parents=True)
+            (root / "packages" / "npm").mkdir(parents=True)
             (root / "packaging" / "scoop").mkdir(parents=True)
             (root / "packaging" / "homebrew").mkdir(parents=True)
             (root / "pyproject.toml").write_text('[project]\nname = "devup-cli"\nversion = "0.2.0"\n', encoding="utf-8")
             (root / "src" / "devup" / "__init__.py").write_text('__version__ = "0.2.0"\n', encoding="utf-8")
-            (root / "packaging" / "scoop" / "devup.json").write_text('{"version": "0.2.0", "url": "x"}\n', encoding="utf-8")
+            (root / "packages" / "npm" / "package.json").write_text('{"name": "@devup-cli/devup", "version": "0.2.0"}\n', encoding="utf-8")
+            (root / "packaging" / "scoop" / "devup.json").write_text('{"version": "0.2.0", "url": "x", "hash": "abc"}\n', encoding="utf-8")
             (root / "packaging" / "homebrew" / "devup-cli.rb").write_text('url "https://example/devup_cli-0.2.0.tar.gz"\n', encoding="utf-8")
             (root / "CHANGELOG.md").write_text("# Changelog\n\n## [0.2.0] - 2026-11-27\n", encoding="utf-8")
 
             updated = bump_version("0.9.1", root=root)
-            self.assertEqual(len(updated), 5)
+            self.assertEqual(len(updated), 4)
             self.assertIn('version = "0.9.1"', (root / "pyproject.toml").read_text(encoding="utf-8"))
             self.assertIn('__version__ = "0.9.1"', (root / "src" / "devup" / "__init__.py").read_text(encoding="utf-8"))
-            self.assertIn("0.9.1", (root / "packaging" / "scoop" / "devup.json").read_text(encoding="utf-8"))
-            self.assertIn("devup_cli-0.9.1.tar.gz", (root / "packaging" / "homebrew" / "devup-cli.rb").read_text(encoding="utf-8"))
+            self.assertIn('"0.9.1"', (root / "packages" / "npm" / "package.json").read_text(encoding="utf-8"))
             self.assertIn("## [0.9.1]", (root / "CHANGELOG.md").read_text(encoding="utf-8"))
+            # Homebrew and Scoop are preserved intact until post-publish update_release_manifests.py runs
+            self.assertIn('"0.2.0"', (root / "packaging" / "scoop" / "devup.json").read_text(encoding="utf-8"))
+            self.assertIn("devup_cli-0.2.0.tar.gz", (root / "packaging" / "homebrew" / "devup-cli.rb").read_text(encoding="utf-8"))
 
     def test_docs_files_exist_and_core_commands_run(self) -> None:
         for rel in (

@@ -315,6 +315,37 @@ test("C1/C2/C3: bounded group buffer, invalid save-logs error handling, and reda
     assert.equal(resBytes[0].status, "ok");
     assert.ok(bpChunks.join("").includes(bigLine));
 
+    // Newline-free 150 KiB output & backpressure recovery when stream never emits drain
+    const neverDrainChunks = [];
+    const neverDrainStream = {
+      isTTY: false,
+      once() {
+        // Intentionally never emits drain/error/close to verify bounded recovery
+      },
+      write(chunk) {
+        neverDrainChunks.push(String(chunk));
+        return false;
+      },
+    };
+    const cfgNoNl = createWorkspaceConfig(dir);
+    cfgNoNl.tasks = {
+      nonl: createTask({
+        name: "nonl",
+        command: `"${process.execPath}" -e "process.stdout.write('Z'.repeat(150000))"`,
+        source: "test",
+        cwd: dir,
+      }),
+    };
+    const resNoNl = await runTasks(
+      cfgNoNl,
+      ["nonl"],
+      { color: false, portCheck: false, bufferMode: "group", groupBufferMaxBytes: 4096 },
+      neverDrainStream
+    );
+    assert.equal(resNoNl[0].status, "ok");
+    const zCount = (neverDrainChunks.join("").match(/Z/g) || []).length;
+    assert.ok(zCount >= 150000, `expected >= 150000 Zs, got ${zCount}`);
+
     // C2: invalid save-logs path (parent is a regular file)
     const blocker = join(dir, "blocker");
     writeFileSync(blocker, "x", "utf8");

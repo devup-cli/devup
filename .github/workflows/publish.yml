@@ -83,7 +83,36 @@ jobs:
           name: dist
           path: dist/
 
+      - name: Check if identical version already exists on PyPI (partial-publish recovery)
+        id: pypi_check
+        shell: python
+        run: |
+          import hashlib, json, os, urllib.error, urllib.request
+          from pathlib import Path
+          dists = sorted(Path("dist").glob("*"))
+          local_hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in dists}
+          tag = os.environ.get("GITHUB_REF_NAME", "").lstrip("v")
+          if not tag:
+              out = "skip_upload=false"
+          else:
+              try:
+                  data = json.loads(urllib.request.urlopen(f"https://pypi.org/pypi/devup-cli/{tag}/json", timeout=15).read())
+                  remote_hashes = {u["filename"]: u["digests"]["sha256"] for u in data.get("urls", [])}
+                  for fname, h in local_hashes.items():
+                      if remote_hashes.get(fname) != h:
+                          raise SystemExit(f"PyPI artifact mismatch for {fname}: remote={remote_hashes.get(fname)} vs local={h}")
+                  print(f"devup-cli=={tag} already published with identical verified SHA-256 digests; skipping upload.")
+                  out = "skip_upload=true"
+              except urllib.error.HTTPError as exc:
+                  if exc.code == 404:
+                      out = "skip_upload=false"
+                  else:
+                      raise
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(out + "\n")
+
       - name: Publish package to PyPI via Trusted Publishing
+        if: steps.pypi_check.outputs.skip_upload != 'true'
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist/
@@ -194,12 +223,27 @@ jobs:
         with:
           name: dist-npm
           path: dist-npm/
-      - name: Verify tarball checksum and publish to npm
+      - name: Verify tarball checksum and publish to npm (with partial-publish recovery)
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           (cd dist-npm && sha256sum -c *.tgz.sha256)
-          npm publish dist-npm/*.tgz --access public --provenance
+          TGZ="$(ls dist-npm/*.tgz | head -n1)"
+          PKG_VER="$(tar -xOf "$TGZ" package/package.json | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.version)")"
+          if [ -n "${GITHUB_REF_NAME:-}" ] && [[ "${GITHUB_REF_NAME}" == v* ]]; then
+            PKG_VER="${GITHUB_REF_NAME#v}"
+          fi
+          LOCAL_SRI="sha512-$(openssl dgst -sha512 -binary "$TGZ" | base64 -w0)"
+          REMOTE_SRI="$(npm view "@devup-cli/devup@${PKG_VER}" dist.integrity 2>/dev/null || true)"
+          if [ -n "$REMOTE_SRI" ]; then
+            if [ "$REMOTE_SRI" != "$LOCAL_SRI" ]; then
+              echo "ERROR: npm package @devup-cli/devup@${PKG_VER} already exists with different integrity ($REMOTE_SRI vs $LOCAL_SRI)" >&2
+              exit 1
+            fi
+            echo "@devup-cli/devup@${PKG_VER} already published with identical integrity; skipping publish."
+          else
+            npm publish "$TGZ" --access public --provenance
+          fi
 
   verify-npm:
     name: Post-publication npm smoke test

@@ -13,7 +13,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def check_release_consistency(root: Path = ROOT, tag: str | None = None) -> list[str]:
+def check_release_consistency(
+    root: Path = ROOT,
+    tag: str | None = None,
+    check_manifests: bool = False,
+) -> list[str]:
     """Return a list of version/packaging consistency errors (empty if all checks pass)."""
     errors: list[str] = []
 
@@ -36,15 +40,16 @@ def check_release_consistency(root: Path = ROOT, tag: str | None = None) -> list
     scoop_path = root / "packaging" / "scoop" / "devup.json"
     if scoop_path.is_file():
         scoop_data = json.loads(scoop_path.read_text(encoding="utf-8"))
-        if scoop_data.get("version") != py_proj_ver:
-            errors.append(f"packaging/scoop/devup.json version ({scoop_data.get('version')!r}) != {py_proj_ver!r}")
-        if f"/v{py_proj_ver}/" not in str(scoop_data.get("url", "")):
-            errors.append(f"packaging/scoop/devup.json url does not reference v{py_proj_ver}")
+        scoop_ver = str(scoop_data.get("version", ""))
+        if f"/v{scoop_ver}/" not in str(scoop_data.get("url", "")):
+            errors.append(f"packaging/scoop/devup.json url does not match its own version {scoop_ver!r}")
+        if check_manifests and scoop_ver != py_proj_ver:
+            errors.append(f"packaging/scoop/devup.json version ({scoop_ver!r}) != {py_proj_ver!r}")
 
     formula_path = root / "packaging" / "homebrew" / "devup-cli.rb"
     if formula_path.is_file():
         rb_text = formula_path.read_text(encoding="utf-8")
-        if f"devup_cli-{py_proj_ver}.tar.gz" not in rb_text:
+        if check_manifests and f"devup_cli-{py_proj_ver}.tar.gz" not in rb_text:
             errors.append(f"packaging/homebrew/devup-cli.rb does not reference devup_cli-{py_proj_ver}.tar.gz")
 
     changelog_path = root / "CHANGELOG.md"
@@ -89,8 +94,13 @@ def check_release_consistency(root: Path = ROOT, tag: str | None = None) -> list
 def main() -> int:
     parser = argparse.ArgumentParser(description="Verify release version consistency.")
     parser.add_argument("--tag", default=None, help="Optional git release tag (e.g. v0.4.0) to validate against.")
+    parser.add_argument(
+        "--check-manifests",
+        action="store_true",
+        help="Also require Homebrew/Scoop manifests to match project.version (post-publication).",
+    )
     args = parser.parse_args()
-    errs = check_release_consistency(ROOT, tag=args.tag)
+    errs = check_release_consistency(ROOT, tag=args.tag, check_manifests=args.check_manifests)
     if errs:
         for err in errs:
             print(f"ERROR: {err}", file=sys.stderr)
