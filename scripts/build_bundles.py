@@ -9,6 +9,7 @@ import stat
 import sys
 import tarfile
 import tempfile
+import tomllib
 import zipfile
 from pathlib import Path
 
@@ -19,6 +20,11 @@ if str(ROOT / "scripts") not in sys.path:
 from build_zipapp import build_zipapp
 
 
+def _default_version() -> str:
+    data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    return str(data["project"]["version"])
+
+
 def _write_sha256(path: Path) -> Path:
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     sha_path = path.with_suffix(path.suffix + ".sha256")
@@ -26,10 +32,10 @@ def _write_sha256(path: Path) -> Path:
     return sha_path
 
 
-def build_platform_bundles(output_dir: Path, tag: str = "0.3.0") -> list[Path]:
+def build_platform_bundles(output_dir: Path, tag: str | None = None) -> list[Path]:
     """Create ready-to-unpack Windows (.zip) and POSIX (.tar.gz) distribution bundles."""
     output_dir.mkdir(parents=True, exist_ok=True)
-    clean_tag = tag.lstrip("v") or "0.3.0"
+    clean_tag = (tag or _default_version()).lstrip("v") or _default_version()
     created: list[Path] = []
 
     with tempfile.TemporaryDirectory() as td:
@@ -68,7 +74,7 @@ def build_platform_bundles(output_dir: Path, tag: str = "0.3.0") -> list[Path]:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Build platform-specific devup release bundles.")
     parser.add_argument("--output-dir", type=Path, default=ROOT / "dist-bundles")
-    parser.add_argument("--tag", default="0.3.0")
+    parser.add_argument("--tag", default=None)
     args = parser.parse_args()
     for p in build_platform_bundles(args.output_dir, tag=args.tag):
         print(p)

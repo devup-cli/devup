@@ -8,7 +8,7 @@ Run `devup doctor` to see which external runners (`pnpm`, `poetry`, `mvn`, `grad
 ### Verbose diagnostics & noisy multi-service logs
 - Pass `-v` / `--verbose` / `--debug` (or set `DEVUP_DEBUG=1`) to trace workspace scanning order, `.env` loading, and execution planning.
 - Filter noisy services without stopping them via `--only api,web` or `--exclude db`.
-- Use `--buffer group` to keep each service's output grouped contiguously instead of interleaved lines, and combine with `--save-logs logs/dev.log` to archive unfiltered output for every service.
+- Use `--buffer group` to keep each service's output grouped contiguously instead of interleaved lines, and combine with `--save-logs logs/dev.log` to archive unfiltered output for every service. Note that `--save-logs` captures raw application output and may include sensitive data emitted by your services.
 - Malformed `package.json`, `pyproject.toml`, `Cargo.toml`, `mise.toml`, `pom.xml`, or `devup.toml` files report both the repository root and manifest path as warnings.
 
 ### Port already in use warning or error
@@ -53,4 +53,4 @@ No. Update checks are strictly opt-in (`--check-updates`, `devup doctor --online
 Scoop only treats a local JSON path as a file when written with Windows backslashes (`.\packaging\scoop\devup.json`) or as an `https://` URL, and requires Scoop's `main` bucket (`scoop bucket add main`) to resolve the `python` dependency.
 
 **What if both the Python (`devup-cli`) and Node.js (`@devup-cli/devup`) packages are installed?**  
-Run `devup doctor` to see which runtime is currently first on `PATH` and whether another `devup` executable is shadowed. Uninstall whichever copy you don't need (`pipx uninstall devup-cli` or `npm uninstall -g @devup-cli/devup`), or invoke a specific runtime directly with `devup-py` or `devup-node`.
+Run `devup doctor` to see which runtime is currently first on `PATH` and whether another `devup` executable is shadowed. Uninstall whichever copy you don't need (`pipx uninstall devup-cli` or `npm uninstall -g @devup-cli/devup`), or invoke a specific runtime directly with `devup-py` or `devup-node`. If uninstalling one package removes the shared `devup` shim, reinstall or repair the remaining package (`pipx reinstall devup-cli` or `npm install -g @devup-cli/devup`).

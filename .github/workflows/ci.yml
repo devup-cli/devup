@@ -37,6 +37,10 @@ jobs:
       - name: Run unit tests
         run: python -W error -m unittest discover -s tests -v
 
+      - name: Run release consistency preflight check
+        if: matrix.python-version == '3.12' && matrix.os != 'macos-latest'
+        run: python -W error scripts/check_release.py
+
       - name: Enforce Python test coverage threshold
         if: matrix.python-version == '3.12' && matrix.os != 'macos-latest'
         run: python -W error scripts/check_coverage.py --min-coverage 65
@@ -159,3 +163,20 @@ jobs:
           devup --version
           devup -C ../../examples/fastapi-react list --json > /dev/null
           npm uninstall -g @devup-cli/devup
+
+  integration-fixtures:
+    name: Real integration fixtures (Ubuntu)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+      - name: Run real integration fixture tests
+        run: python -W error -m unittest discover -s tests/integration -v

@@ -90,12 +90,17 @@ class NpmParityAndConflictsTests(unittest.TestCase):
 
             self.assertEqual((d1 / "devup.toml").read_text(), (d2 / "devup.toml").read_text())
 
-            for name in ("fastapi-react", "node-monorepo", "maven-multimodule", "gradle-multimodule"):
-                ex = REPO_ROOT / "examples" / name
-                r_py = _run_py_cli(["-C", str(ex), "--no-color", "--dry-run"])
-                r_nd = _run_node_cli(["-C", str(ex), "--no-color", "--dry-run"])
-                self.assertEqual(r_py.returncode, r_nd.returncode)
-                self.assertEqual(r_py.stdout, r_nd.stdout)
+            examples_dir = REPO_ROOT / "examples"
+            all_examples = [
+                d.name for d in sorted(examples_dir.iterdir()) if d.is_dir() and d.name != "templates"
+            ]
+            for name in all_examples:
+                ex = examples_dir / name
+                with self.subTest(dry_run_example=name):
+                    r_py = _run_py_cli(["-C", str(ex), "--no-color", "--dry-run"])
+                    r_nd = _run_node_cli(["-C", str(ex), "--no-color", "--dry-run"])
+                    self.assertEqual(r_py.returncode, r_nd.returncode, f"{name}: {r_py.stderr} vs {r_nd.stderr}")
+                    self.assertEqual(r_py.stdout, r_nd.stdout, f"{name} dry-run mismatch")
 
             # Unknown task returns exit code 2 in both
             bad_py = _run_py_cli(["-C", str(d1), "nonexistent"])
