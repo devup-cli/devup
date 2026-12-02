@@ -84,28 +84,42 @@ export function probeTcp(spec, timeoutSeconds = 0.25) {
 
 export function validateReadyUrl(url) {
   const trimmed = String(url).trim();
+  if (!trimmed || /\s/.test(trimmed)) {
+    throw new Error(`Invalid ready_url '${url}'. Expected http:// or https:// URL.`);
+  }
   let parsed;
   try {
     parsed = new URL(trimmed);
   } catch {
     throw new Error(`Invalid ready_url '${url}'. Expected http:// or https:// URL.`);
   }
-  if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !parsed.host) {
+  if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !parsed.hostname) {
     throw new Error(`Invalid ready_url '${url}'. Expected http:// or https:// URL.`);
+  }
+  if (parsed.username || parsed.password || trimmed.includes("@")) {
+    // Reject userinfo in authority (before path/query)
+    const authority = trimmed.split("://", 2)[1]?.split(/[/?#]/, 1)[0] || "";
+    if (authority.includes("@")) {
+      throw new Error(`Invalid ready_url '${url}': embedded credentials are not allowed.`);
+    }
+  }
+  if (parsed.port) {
+    const portNum = Number(parsed.port);
+    if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+      throw new Error(`Invalid ready_url '${url}': port out of range (1-65535).`);
+    }
   }
   return trimmed;
 }
 
 export function probeHttp(url, timeoutSeconds = 0.5) {
-  let parsed;
+  let trimmed;
   try {
-    parsed = new URL(url);
+    trimmed = validateReadyUrl(url);
   } catch {
     return Promise.resolve(false);
   }
-  if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !parsed.host) {
-    return Promise.resolve(false);
-  }
+  const parsed = new URL(trimmed);
 
   const client = parsed.protocol === "https:" ? https : http;
   const timeoutMs = Math.max(50, Math.round(timeoutSeconds * 1000));

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import http.client
+import ipaddress
 import socket
 import urllib.parse
 
@@ -62,18 +63,45 @@ def probe_tcp(spec: str, timeout: float = 0.25) -> bool:
 
 
 def validate_ready_url(url: str) -> str:
-    """Validate that ready_url uses http or https with a network location."""
-    parsed = urllib.parse.urlparse(url.strip())
+    """Validate that ready_url uses http or https with a valid host and optional port."""
+    trimmed = url.strip()
+    if not trimmed or any(ch.isspace() for ch in trimmed):
+        raise ValueError(f"Invalid ready_url '{url}'. Expected http:// or https:// URL.")
+    try:
+        parsed = urllib.parse.urlparse(trimmed)
+    except ValueError as exc:
+        raise ValueError(f"Invalid ready_url '{url}': {exc}") from exc
+
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise ValueError(f"Invalid ready_url '{url}'. Expected http:// or https:// URL.")
-    return url.strip()
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        raise ValueError(f"Invalid ready_url '{url}': embedded credentials are not allowed.")
+
+    try:
+        hostname = parsed.hostname
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"Invalid ready_url '{url}': {exc}") from exc
+
+    if not hostname:
+        raise ValueError(f"Invalid ready_url '{url}': missing hostname.")
+    if ":" in hostname:
+        try:
+            ipaddress.ip_address(hostname)
+        except ValueError as exc:
+            raise ValueError(f"Invalid ready_url '{url}': invalid IPv6 host.") from exc
+    if port is not None and not (1 <= port <= 65535):
+        raise ValueError(f"Invalid ready_url '{url}': port {port} out of range (1-65535).")
+    return trimmed
 
 
 def probe_http(url: str, timeout: float = 0.5) -> bool:
     """Return True if an HTTP(S) GET request responds with a 2xx or 3xx status."""
-    parsed = urllib.parse.urlparse(url)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+    try:
+        trimmed = validate_ready_url(url)
+    except ValueError:
         return False
+    parsed = urllib.parse.urlparse(trimmed)
 
     path = parsed.path or "/"
     if parsed.query:
@@ -82,7 +110,10 @@ def probe_http(url: str, timeout: float = 0.5) -> bool:
     conn_cls = (
         http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
     )
-    conn = conn_cls(parsed.netloc, timeout=timeout)
+    try:
+        conn = conn_cls(parsed.netloc, timeout=timeout)
+    except (OSError, http.client.HTTPException, ValueError):
+        return False
     try:
         conn.request("GET", path, headers={"User-Agent": "devup-readiness/1.0", "Connection": "close"})
         resp = conn.getresponse()

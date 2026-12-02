@@ -26,6 +26,8 @@ export function parseToml(input) {
   // Track paths explicitly defined as headers/tables or immutable values
   const explicitTables = new Set();
   const arrayTables = new Set();
+  const inlineTables = new WeakSet();
+  const dottedTables = new WeakSet();
 
   function error(msg) {
     return new TomlParseError(msg, line);
@@ -160,14 +162,20 @@ export function parseToml(input) {
           case "u": {
             const hex = text.slice(pos, pos + 4);
             if (!/^[0-9A-Fa-f]{4}$/.test(hex)) throw error("Invalid \\uXXXX escape");
-            out += String.fromCodePoint(parseInt(hex, 16));
+            const cp = parseInt(hex, 16);
+            if (cp >= 0xd800 && cp <= 0xdfff) throw error("Invalid Unicode surrogate in \\uXXXX");
+            out += String.fromCodePoint(cp);
             advance(4);
             break;
           }
           case "U": {
             const hex = text.slice(pos, pos + 8);
             if (!/^[0-9A-Fa-f]{8}$/.test(hex)) throw error("Invalid \\UXXXXXXXX escape");
-            out += String.fromCodePoint(parseInt(hex, 16));
+            const cp = parseInt(hex, 16);
+            if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
+              throw error("Invalid Unicode code point in \\UXXXXXXXX");
+            }
+            out += String.fromCodePoint(cp);
             advance(8);
             break;
           }
@@ -278,6 +286,7 @@ export function parseToml(input) {
   function parseInlineTable() {
     advance(1); // consume {
     const obj = {};
+    inlineTables.add(obj);
     skipHorizontalWs();
     if (peek() === "}") {
       advance(1);
@@ -291,7 +300,7 @@ export function parseToml(input) {
       advance(1);
       skipHorizontalWs();
       const val = parseValue();
-      setNestedValue(obj, keyParts, val);
+      setNestedValue(obj, keyParts, val, true);
       skipHorizontalWs();
       if (peek() === ",") {
         advance(1);
@@ -303,6 +312,12 @@ export function parseToml(input) {
       }
       throw error("Expected ',' or '}' in inline table");
     }
+  }
+
+  function hasValidUnderscores(s) {
+    if (!s.includes("_")) return true;
+    if (s.startsWith("_") || s.endsWith("_") || s.includes("__")) return false;
+    return !/(?:[+\-.eExob]_|_[+\-.eExob])/.test(s);
   }
 
   function parsePrimitive() {
@@ -321,20 +336,32 @@ export function parseToml(input) {
     if (raw === "-inf") return -Infinity;
     if (raw === "nan" || raw === "+nan" || raw === "-nan") return NaN;
 
+    if (!hasValidUnderscores(raw)) {
+      throw error(`Invalid underscore placement in number '${raw}'`);
+    }
     const cleanNum = raw.replaceAll("_", "");
     if (/^[+-]?0x[0-9A-Fa-f]+$/.test(cleanNum)) {
+      if (cleanNum.startsWith("+") || cleanNum.startsWith("-")) {
+        throw error(`Invalid signed hex integer '${raw}'`);
+      }
       return parseInt(cleanNum, 16);
     }
     if (/^[+-]?0o[0-7]+$/.test(cleanNum)) {
-      return parseInt(cleanNum.replace("0o", ""), 8);
+      if (cleanNum.startsWith("+") || cleanNum.startsWith("-")) {
+        throw error(`Invalid signed octal integer '${raw}'`);
+      }
+      return parseInt(cleanNum.slice(2), 8);
     }
     if (/^[+-]?0b[01]+$/.test(cleanNum)) {
-      return parseInt(cleanNum.replace("0b", ""), 2);
+      if (cleanNum.startsWith("+") || cleanNum.startsWith("-")) {
+        throw error(`Invalid signed binary integer '${raw}'`);
+      }
+      return parseInt(cleanNum.slice(2), 2);
     }
-    if (/^[+-]?\d+$/.test(cleanNum)) {
+    if (/^[+-]?(?:0|[1-9]\d*)$/.test(cleanNum)) {
       return Number(cleanNum);
     }
-    if (/^[+-]?(?:\d+\.\d*|\d*\.\d+|\d+)(?:[eE][+-]?\d+)?$/.test(cleanNum)) {
+    if (/^[+-]?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(cleanNum) && (cleanNum.includes(".") || /[eE]/.test(cleanNum))) {
       const n = Number(cleanNum);
       if (!Number.isNaN(n)) return n;
     }
@@ -374,19 +401,24 @@ export function parseToml(input) {
     return parsePrimitive();
   }
 
-  function setNestedValue(target, keyParts, value) {
+  function setNestedValue(target, keyParts, value, insideInline = false) {
     let cursor = target;
     for (let i = 0; i < keyParts.length - 1; i += 1) {
       const k = keyParts[i];
-      if (!(k in cursor)) {
-        cursor[k] = {};
+      if (!Object.hasOwn(cursor, k)) {
+        const sub = {};
+        if (insideInline) inlineTables.add(sub);
+        else dottedTables.add(sub);
+        cursor[k] = sub;
       } else if (typeof cursor[k] !== "object" || cursor[k] === null || Array.isArray(cursor[k])) {
         throw error(`Key '${k}' is not a table`);
+      } else if (!insideInline && inlineTables.has(cursor[k])) {
+        throw error(`Cannot modify inline table '${k}'`);
       }
       cursor = cursor[k];
     }
     const finalKey = keyParts[keyParts.length - 1];
-    if (finalKey in cursor) {
+    if (Object.hasOwn(cursor, finalKey)) {
       throw error(`Duplicate key '${finalKey}'`);
     }
     cursor[finalKey] = value;
@@ -398,7 +430,7 @@ export function parseToml(input) {
     for (let i = 0; i < keyParts.length - 1; i += 1) {
       const k = keyParts[i];
       prefix.push(k);
-      if (!(k in cursor)) {
+      if (!Object.hasOwn(cursor, k)) {
         cursor[k] = {};
       }
       const next = cursor[k];
@@ -406,6 +438,9 @@ export function parseToml(input) {
         if (next.length === 0) throw error(`Empty array table at '${prefix.join(".")}'`);
         cursor = next[next.length - 1];
       } else if (typeof next === "object" && next !== null) {
+        if (inlineTables.has(next)) {
+          throw error(`Cannot extend inline table '${prefix.join(".")}'`);
+        }
         cursor = next;
       } else {
         throw error(`Cannot redefine non-table '${prefix.join(".")}'`);
@@ -416,7 +451,7 @@ export function parseToml(input) {
     const fullName = keyParts.join("\u0000");
 
     if (isArrayTable) {
-      if (!(last in cursor)) {
+      if (!Object.hasOwn(cursor, last)) {
         cursor[last] = [];
         arrayTables.add(fullName);
       } else if (!Array.isArray(cursor[last]) || !arrayTables.has(fullName)) {
@@ -427,9 +462,12 @@ export function parseToml(input) {
       return elem;
     }
 
-    if (last in cursor) {
+    if (Object.hasOwn(cursor, last)) {
       const existing = cursor[last];
       if (Array.isArray(existing) || typeof existing !== "object" || existing === null) {
+        throw error(`Cannot redefine '${keyParts.join(".")}' as a table`);
+      }
+      if (inlineTables.has(existing) || dottedTables.has(existing)) {
         throw error(`Cannot redefine '${keyParts.join(".")}' as a table`);
       }
       if (explicitTables.has(fullName)) {

@@ -3,6 +3,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
 
 import { BOLD, CYAN, DIM, GREEN, RED, YELLOW, assignServiceColors, style, supportsColor } from "./colors.mjs";
+import { redactText } from "./diagnostics.mjs";
 import { loadEnvFiles } from "./dotenv.mjs";
 import { isFile, pathExists, which } from "./fs_utils.mjs";
 import { createTaskResult } from "./models.mjs";
@@ -29,6 +30,7 @@ function formatTimestamp() {
 }
 
 const SHELL_BUILTINS = new Set(["echo", "cd", "set", "export", "exit", "true", "false", ":"]);
+export const DEFAULT_GROUP_BUFFER_LIMIT = 2000;
 
 class OutputWriter {
   constructor(
@@ -42,6 +44,7 @@ class OutputWriter {
       onlyServices = null,
       excludeServices = null,
       bufferMode = "line",
+      groupBufferLimit = DEFAULT_GROUP_BUFFER_LIMIT,
       logStream = null,
       verbose = false,
     } = {}
@@ -55,8 +58,10 @@ class OutputWriter {
     this._only = onlyServices;
     this._exclude = excludeServices || new Set();
     this._bufferMode = bufferMode;
+    this._bufferLimit = Math.max(1, Number(groupBufferLimit) || DEFAULT_GROUP_BUFFER_LIMIT);
     this._buffered = new Map();
     this._logStream = logStream;
+    this.logWriteError = null;
     this._verbose = verbose;
   }
 
@@ -80,9 +85,30 @@ class OutputWriter {
     return prefix ? `${prefix} ${line}` : line;
   }
 
-  _writeLogFile(tag, line, ts) {
+  disableLogStream(reason) {
     if (this._logStream) {
-      this._logStream.write(`${ts} ${tag} ${line}\n`);
+      try {
+        this._logStream.destroy();
+      } catch {
+        // Ignore
+      }
+      this._logStream = null;
+    }
+    if (reason && !this.logWriteError) {
+      this.logWriteError = reason;
+      this._stream.write(
+        `${style(`[devup] Log file write error (disabling --save-logs): ${reason}`, RED, { enabled: this._useColor })}\n`
+      );
+    }
+  }
+
+  _writeLogFile(tag, line, ts) {
+    if (this._logStream && !this._logStream.destroyed && !this._logStream.writableEnded) {
+      try {
+        this._logStream.write(`${ts} ${tag} ${line}\n`);
+      } catch (err) {
+        this.disableLogStream(err.message);
+      }
     }
   }
 
@@ -94,7 +120,11 @@ class OutputWriter {
     if (this._bufferMode === "group" && !forceVisible) {
       if (this._serviceVisible(service)) {
         if (!this._buffered.has(service)) this._buffered.set(service, []);
-        this._buffered.get(service).push({ ts, line });
+        const buf = this._buffered.get(service);
+        buf.push({ ts, line });
+        if (buf.length >= this._bufferLimit) {
+          this.flushService(service);
+        }
       }
       return;
     }
@@ -123,7 +153,7 @@ class OutputWriter {
 
   writeDebug(message) {
     if (!this._verbose) return;
-    this.writeSystem(`[debug] ${message}`, DIM);
+    this.writeSystem(`[debug] ${redactText(message)}`, DIM);
   }
 }
 
@@ -315,6 +345,7 @@ export async function runTasks(config, targets, options = {}, stream = process.s
     only: [],
     exclude: [],
     bufferMode: "line",
+    groupBufferLimit: DEFAULT_GROUP_BUFFER_LIMIT,
     saveLogs: null,
     verbose: false,
     ...options,
@@ -335,9 +366,44 @@ export async function runTasks(config, targets, options = {}, stream = process.s
     opts.exclude && opts.exclude.length > 0 ? expandFilterNames(config, opts.exclude) : new Set();
 
   let logStream = null;
+  let logOpenError = null;
   if (opts.saveLogs && !opts.dryRun) {
-    mkdirSync(dirname(opts.saveLogs), { recursive: true });
-    logStream = createWriteStream(opts.saveLogs, { flags: "a", encoding: "utf8" });
+    try {
+      mkdirSync(dirname(opts.saveLogs), { recursive: true });
+      logStream = createWriteStream(opts.saveLogs, { flags: "a", encoding: "utf8" });
+      await new Promise((resolve, reject) => {
+        const onOpen = () => {
+          logStream.off("error", onErr);
+          resolve();
+        };
+        const onErr = (err) => {
+          logStream.off("open", onOpen);
+          reject(err);
+        };
+        logStream.once("open", onOpen);
+        logStream.once("error", onErr);
+      });
+    } catch (err) {
+      logOpenError = `Failed to open log file '${opts.saveLogs}': ${err.message}`;
+      if (logStream) {
+        try {
+          logStream.destroy();
+        } catch {
+          // Ignore
+        }
+        logStream = null;
+      }
+      out.write(`${style(`[devup] ${logOpenError}`, RED, { enabled: useColor })}\n`);
+      return orderedNames.map((name) =>
+        createTaskResult({
+          name,
+          exitCode: 1,
+          durationSeconds: 0.0,
+          status: "error",
+          error: logOpenError,
+        })
+      );
+    }
   }
 
   const debugEnv = String(process.env.DEVUP_DEBUG || "").toLowerCase();
@@ -349,9 +415,16 @@ export async function runTasks(config, targets, options = {}, stream = process.s
     onlyServices: onlySet,
     excludeServices: excludeSet,
     bufferMode: opts.bufferMode,
+    groupBufferLimit: opts.groupBufferLimit,
     logStream,
     verbose,
   });
+
+  if (logStream) {
+    logStream.on("error", (err) => {
+      writer.disableLogStream(err.message);
+    });
+  }
 
   for (const ev of config.debugEvents || []) {
     writer.writeDebug(ev);
@@ -548,10 +621,11 @@ export async function runTasks(config, targets, options = {}, stream = process.s
 
       const pattern = readyRegexes[name];
       const hasNetworkProbe = Boolean(task.readyUrl || task.readyTcp);
+      const hasReadiness = pattern !== null || hasNetworkProbe;
       let patternOk = pattern === null;
       let probeOk = !hasNetworkProbe;
       let attemptDone = false;
-      let probeTimedOut = false;
+      let readinessTimedOut = false;
 
       const maybeMarkReady = () => {
         if (patternOk && probeOk && !readyGates[name].isSet()) {
@@ -578,28 +652,45 @@ export async function runTasks(config, targets, options = {}, stream = process.s
       const stdoutDone = handleOutputStream(managed.proc.stdout);
       const stderrDone = handleOutputStream(managed.proc.stderr);
 
-      const probeLoop = async () => {
-        if (!hasNetworkProbe) return;
+      const readinessMonitor = async () => {
+        if (!hasReadiness) return;
         const deadlineMs = startMs + task.readyTimeout * 1000;
-        const targetsDesc = [
+        const netDesc = [
           task.readyTcp ? `tcp://${task.readyTcp}` : null,
           task.readyUrl || null,
         ]
           .filter(Boolean)
           .join(" & ");
+        let probeAnnounced = !hasNetworkProbe;
 
         while (!stopRequested && !attemptDone) {
-          const tcpOk = task.readyTcp ? await probeTcp(task.readyTcp) : true;
-          const httpOk = task.readyUrl ? await probeHttp(task.readyUrl) : true;
-          if (tcpOk && httpOk) {
-            probeOk = true;
-            writer.writeLine(name, style(`ready (${targetsDesc})`, GREEN, { enabled: useColor }));
+          if (hasNetworkProbe && !probeOk) {
+            const tcpOk = task.readyTcp ? await probeTcp(task.readyTcp) : true;
+            const httpOk = task.readyUrl ? await probeHttp(task.readyUrl) : true;
+            if (tcpOk && httpOk) {
+              probeOk = true;
+              if (!probeAnnounced) {
+                probeAnnounced = true;
+                writer.writeLine(name, style(`ready (${netDesc})`, GREEN, { enabled: useColor }));
+              }
+            }
+          }
+          if (patternOk && probeOk) {
             maybeMarkReady();
             return;
           }
           if (Date.now() >= deadlineMs) {
-            probeTimedOut = true;
+            readinessTimedOut = true;
             depFailed[name] = true;
+            const pendingParts = [];
+            if (hasNetworkProbe && !probeOk) {
+              if (task.readyTcp) pendingParts.push(`tcp://${task.readyTcp}`);
+              if (task.readyUrl) pendingParts.push(task.readyUrl);
+            }
+            if (pattern !== null && !patternOk) {
+              pendingParts.push(`pattern /${task.readyPattern}/`);
+            }
+            const targetsDesc = pendingParts.join(" & ") || "readiness";
             writer.writeLine(
               name,
               style(
@@ -619,11 +710,11 @@ export async function runTasks(config, targets, options = {}, stream = process.s
             }
             return;
           }
-          await sleep(150);
+          await sleep(pattern !== null && probeOk ? 50 : 150);
         }
       };
 
-      const probePromise = probeLoop();
+      const probePromise = readinessMonitor();
 
       let restartRequested = false;
       const watchIntervalMs = Math.max(50, Math.round(opts.watchInterval * 1000));
@@ -670,21 +761,34 @@ export async function runTasks(config, targets, options = {}, stream = process.s
 
       let exitCode = managed.exitCode !== null ? managed.exitCode : 1;
       const duration = (Date.now() - startMs) / 1000;
+      const readinessSatisfied = patternOk && probeOk;
 
       if (restartRequested && !stopRequested) {
         writer.flushService(name);
-        readyGates[name].set();
         env = buildTaskEnv(config, task, workspaceDotenv).env;
         continue;
       }
 
       let status;
-      if (probeTimedOut) {
+      let earlyReadinessExit = false;
+      let rawExitCode = exitCode;
+      if (readinessTimedOut) {
         status = "failed";
         exitCode = exitCode !== 0 ? exitCode : 1;
         depFailed[name] = true;
       } else if (interrupted || (stopRequested && exitCode !== 0)) {
         status = "stopped";
+        if (!readyGates[name].isSet()) {
+          depFailed[name] = true;
+        }
+      } else if (hasReadiness && !readinessSatisfied) {
+        earlyReadinessExit = true;
+        status = "failed";
+        rawExitCode = exitCode;
+        exitCode = exitCode !== 0 ? exitCode : 1;
+        if (!isWatched) {
+          depFailed[name] = true;
+        }
       } else if (exitCode === 0) {
         status = "ok";
       } else {
@@ -695,7 +799,9 @@ export async function runTasks(config, targets, options = {}, stream = process.s
       }
 
       writer.flushService(name);
-      readyGates[name].set();
+      if (!isWatched || stopRequested || status === "ok") {
+        readyGates[name].set();
+      }
       resultsMap.set(
         name,
         createTaskResult({
@@ -719,10 +825,13 @@ export async function runTasks(config, targets, options = {}, stream = process.s
           true
         );
       } else {
+        const exitNote = earlyReadinessExit
+          ? `exited with code ${rawExitCode} before becoming ready (${duration.toFixed(2)}s)`
+          : `exited with code ${exitCode} (${duration.toFixed(2)}s)`;
         writer.writeLine(
           name,
           style(
-            `exited with code ${exitCode} (${duration.toFixed(2)}s) — cmd: \`${task.command}\` @ ${task.cwd || config.root}`,
+            `${exitNote} — cmd: \`${task.command}\` @ ${task.cwd || config.root}`,
             RED,
             { enabled: useColor }
           ),
@@ -741,6 +850,10 @@ export async function runTasks(config, targets, options = {}, stream = process.s
       }
 
       if (!isWatched || stopRequested) {
+        if (!readyGates[name].isSet()) {
+          depFailed[name] = true;
+          readyGates[name].set();
+        }
         break;
       }
 
@@ -778,8 +891,11 @@ export async function runTasks(config, targets, options = {}, stream = process.s
     .filter((name) => resultsMap.has(name))
     .map((name) => resultsMap.get(name));
   printSummary(writer, orderedResults, useColor, interrupted);
-  if (logStream) {
-    await new Promise((resolve) => logStream.end(resolve));
+  if (logStream && !logStream.destroyed) {
+    await new Promise((resolve) => {
+      logStream.once("error", resolve);
+      logStream.end(resolve);
+    });
   }
   return orderedResults;
 }
