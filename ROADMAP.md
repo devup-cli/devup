@@ -13,7 +13,7 @@
 - `devup doctor` (with redacted `--json`), `devup validate`, shell completions (`bash`, `zsh`, `fish`, `powershell`), and update checks
 - Homebrew, Scoop, portable `devup.pyz` zipapp, and automated release pipeline
 
-## Phase 3 (v0.4.0) — Cross-Runtime Parity, Broadened Discovery & Hardening [In Progress]
+## Phase 3 (v0.4.0) — Cross-Runtime Parity, Broadened Discovery & Hardening [Completed]
 - Zero-dependency Node.js 20+ implementation (`@devup-cli/devup`) with cross-runtime parity tests
 - Discovery for Cargo (`Cargo.toml`), Go (`go.mod` / `go.work`), `Taskfile.yml`, and `mise.toml`
 - Log filtering (`--only`, `--exclude`), bounded `--buffer group`, and `--save-logs`

@@ -1,6 +1,6 @@
 {
   "name": "@devup-cli/devup",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Polyglot project script discovery and multi-service parallel runner with colored logs and clean Ctrl+C shutdown.",
   "type": "module",
   "bin": {

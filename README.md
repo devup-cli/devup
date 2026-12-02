@@ -14,7 +14,7 @@
 
 DevUp discovers and runs local development services from a single terminal, with dependency ordering, readable logs, and clean process-tree shutdown on `Ctrl+C`.
 
-`devup` scans your repository for runnable scripts and services across `devup.toml`, `package.json`, `pyproject.toml`, `Cargo.toml` *(unreleased)*, `go.mod` / `go.work` *(unreleased)*, `Taskfile.yml` *(unreleased)*, `mise.toml` *(unreleased)*, `pom.xml` (Maven), `build.gradle(.kts)` (Gradle), `Justfile`, `Makefile`, and `docker-compose.yml`, then runs them concurrently with color-coded `[service]` prefixes.
+`devup` scans your repository for runnable scripts and services across `devup.toml`, `package.json`, `pyproject.toml`, `Cargo.toml`, `go.mod` / `go.work`, `Taskfile.yml`, `mise.toml`, `pom.xml` (Maven), `build.gradle(.kts)` (Gradle), `Justfile`, `Makefile`, and `docker-compose.yml`, then runs them concurrently with color-coded `[service]` prefixes.
 
 Try it in 5 seconds with no permanent install:
 
@@ -33,7 +33,7 @@ Zero third-party runtime dependencies — available in both pure **Python 3.11+*
 - **Before:** Open 3–4 terminals, manually `source .env`, wait for Postgres/API ports by eye, and hunt down orphaned child processes on exit.
 - **After:** Run `devup` once. It loads `.env`, checks ports, waits for readiness gates, streams prefixed logs, and cleans up the full process tree on `Ctrl+C`.
 
-> **Note on released vs. unreleased features:** Features tagged `v0.3.0` are published on PyPI and npm. Items marked *(unreleased)* — including Cargo/Go/Taskfile/mise scanners, `--only`/`--exclude`, `--buffer group`, `--save-logs`, and v0.4.0 reliability hardening — are on `main` and targeted for `v0.4.0`.
+> **v0.4.0 Highlights:** Includes both the pure Python 3.11+ (`devup-cli`) and Node.js 20+ (`@devup-cli/devup`) runtimes, Cargo/Go/Taskfile/mise scanners, `--only`/`--exclude`/`--buffer group`/`--save-logs`, and readiness/logging/TOML reliability hardening.
 
 ## Why `devup`?
 
