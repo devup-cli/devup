@@ -4,6 +4,12 @@ on:
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build and validate artifacts without publishing to PyPI or npm"
+        required: false
+        default: true
+        type: boolean
 
 jobs:
   build:
@@ -62,6 +68,7 @@ jobs:
 
   publish-pypi:
     name: Publish to PyPI
+    if: github.event_name == 'release' || inputs.dry_run == false
     needs: [build]
     runs-on: ubuntu-latest
     environment:
@@ -168,6 +175,7 @@ jobs:
 
   publish-npm:
     name: Publish to npm (@devup-cli/devup)
+    if: github.event_name == 'release' || inputs.dry_run == false
     needs: [build-npm]
     runs-on: ubuntu-latest
     environment:

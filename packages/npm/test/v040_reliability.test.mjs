@@ -269,6 +269,52 @@ test("C1/C2/C3: bounded group buffer, invalid save-logs error handling, and reda
       assert.ok(logText.includes(`line-${i}`));
     }
 
+    // Byte-bounded group buffer, oversized individual line, and writable-stream backpressure
+    const bigLine = "X".repeat(300);
+    const bpChunks = [];
+    const drainListeners = [];
+    let writeCount = 0;
+    const backpressureStream = {
+      isTTY: false,
+      once(ev, cb) {
+        if (ev === "drain") drainListeners.push(cb);
+      },
+      write(chunk) {
+        bpChunks.push(String(chunk));
+        writeCount += 1;
+        if (writeCount === 1) {
+          setTimeout(() => {
+            while (drainListeners.length > 0) drainListeners.shift()();
+          }, 20);
+          return false;
+        }
+        return true;
+      },
+    };
+    const cfgBytes = createWorkspaceConfig(dir);
+    cfgBytes.tasks = {
+      big: createTask({
+        name: "big",
+        command: `"${process.execPath}" -e "console.log('a'.repeat(40)); console.log('b'.repeat(40)); console.log('${bigLine}');"`,
+        source: "test",
+        cwd: dir,
+      }),
+    };
+    const resBytes = await runTasks(
+      cfgBytes,
+      ["big"],
+      {
+        color: false,
+        portCheck: false,
+        bufferMode: "group",
+        groupBufferLimit: 100,
+        groupBufferMaxBytes: 120,
+      },
+      backpressureStream
+    );
+    assert.equal(resBytes[0].status, "ok");
+    assert.ok(bpChunks.join("").includes(bigLine));
+
     // C2: invalid save-logs path (parent is a regular file)
     const blocker = join(dir, "blocker");
     writeFileSync(blocker, "x", "utf8");
@@ -318,10 +364,18 @@ test("D1/D3: validateReadyUrl parity and parseToml conformance", () => {
     assert.throws(() => validateReadyUrl(badUrl), /Invalid ready_url/);
   }
 
-  // Prototype keys should work safely
-  const protoDoc = parseToml('toString = "ok"\nconstructor = "safe"\n');
+  // Prototype keys and __proto__ pollution protection
+  const protoDoc = parseToml(
+    'toString = "ok"\nconstructor = "safe"\nprototype = "safe2"\n__proto__.polluted = true\n[__proto__.nested]\nx = 1\n'
+  );
   assert.equal(protoDoc.toString, "ok");
   assert.equal(protoDoc.constructor, "safe");
+  assert.equal(protoDoc.prototype, "safe2");
+  assert.equal(({}).polluted, undefined);
+  assert.equal(Object.prototype.polluted, undefined);
+  assert.equal(Object.hasOwn(protoDoc, "__proto__"), true);
+  assert.equal(protoDoc["__proto__"].polluted, true);
+  assert.equal(protoDoc["__proto__"].nested.x, 1);
 
   // Conformance rejections
   for (const invalid of [

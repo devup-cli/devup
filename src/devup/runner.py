@@ -37,6 +37,7 @@ from devup.watcher import diff_snapshots, snapshot_tree
 
 _SHELL_BUILTINS = frozenset({"echo", "cd", "set", "export", "exit", "true", "false", ":"})
 DEFAULT_GROUP_BUFFER_LIMIT = 2000
+DEFAULT_GROUP_BUFFER_MAX_BYTES = 1024 * 1024
 
 
 @dataclass(slots=True)
@@ -59,6 +60,7 @@ class RunOptions:
     exclude: list[str] = field(default_factory=list)
     buffer_mode: str = "line"  # "line" | "group"
     group_buffer_limit: int = DEFAULT_GROUP_BUFFER_LIMIT
+    group_buffer_max_bytes: int = DEFAULT_GROUP_BUFFER_MAX_BYTES
     save_logs: Path | None = None
     verbose: bool = False
 
@@ -78,6 +80,7 @@ class _OutputWriter:
         exclude_services: set[str] | None = None,
         buffer_mode: str = "line",
         group_buffer_limit: int = DEFAULT_GROUP_BUFFER_LIMIT,
+        group_buffer_max_bytes: int = DEFAULT_GROUP_BUFFER_MAX_BYTES,
         log_file: TextIO | None = None,
         verbose: bool = False,
     ) -> None:
@@ -91,7 +94,9 @@ class _OutputWriter:
         self._exclude = exclude_services or set()
         self._buffer_mode = buffer_mode
         self._buffer_limit = max(1, int(group_buffer_limit))
+        self._buffer_max_bytes = max(1, int(group_buffer_max_bytes))
         self._buffered: dict[str, list[tuple[str, str]]] = {}
+        self._buffered_bytes: dict[str, int] = {}
         self._log_file = log_file
         self.log_write_error: str | None = None
         self._verbose = verbose
@@ -135,6 +140,7 @@ class _OutputWriter:
 
     def _flush_service_unlocked(self, service: str) -> None:
         entries = self._buffered.pop(service, [])
+        self._buffered_bytes.pop(service, 0)
         if not entries:
             return
         for ts, line in entries:
@@ -149,10 +155,24 @@ class _OutputWriter:
             with self._lock:
                 self._write_log_file_line(f"[{service:<{self._pad_width}}]", line, ts)
                 if self._service_visible(service):
-                    buf = self._buffered.setdefault(service, [])
-                    buf.append((ts, line))
-                    if len(buf) >= self._buffer_limit:
+                    line_bytes = len(line.encode("utf-8", "replace")) + 32
+                    cur_bytes = self._buffered_bytes.get(service, 0)
+                    buf = self._buffered.get(service)
+                    if buf and (cur_bytes + line_bytes > self._buffer_max_bytes or len(buf) >= self._buffer_limit):
                         self._flush_service_unlocked(service)
+                        cur_bytes = 0
+                        buf = None
+                    if line_bytes >= self._buffer_max_bytes:
+                        self._stream.write(self._format_service_line(service, line, ts=ts) + "\n")
+                        self._stream.flush()
+                    else:
+                        if buf is None:
+                            buf = []
+                            self._buffered[service] = buf
+                        buf.append((ts, line))
+                        self._buffered_bytes[service] = cur_bytes + line_bytes
+                        if len(buf) >= self._buffer_limit:
+                            self._flush_service_unlocked(service)
             return
 
         formatted = self._format_service_line(service, line, ts=ts)
@@ -363,6 +383,7 @@ def run_tasks(
         exclude_services=exclude_set,
         buffer_mode=opts.buffer_mode,
         group_buffer_limit=opts.group_buffer_limit,
+        group_buffer_max_bytes=opts.group_buffer_max_bytes,
         log_file=log_handle,
         verbose=opts.verbose or os.environ.get("DEVUP_DEBUG") in ("1", "true", "yes"),
     )

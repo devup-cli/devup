@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "src"
 NPM_BIN = ROOT / "packages" / "npm" / "bin" / "devup.js"
 FIXTURES = ROOT / "tests" / "fixtures" / "integrations"
+REQUIRE_INTEGRATIONS = os.environ.get("DEVUP_REQUIRE_INTEGRATIONS") == "1"
 
 
 def _run_py(args: list[str], cwd: Path, timeout: int = 45) -> subprocess.CompletedProcess[str]:
@@ -73,15 +74,22 @@ class IntegrationFixtureTests(unittest.TestCase):
                 self.assertEqual(nd_dry.returncode, 0)
                 self.assertEqual(py_dry.stdout, nd_dry.stdout)
 
-    @unittest.skipUnless(shutil.which("cargo"), "cargo toolchain not installed")
+    def _require_tool(self, binary: str, label: str) -> None:
+        if shutil.which(binary):
+            return
+        if REQUIRE_INTEGRATIONS:
+            self.fail(f"Required toolchain '{binary}' ({label}) not found on PATH while DEVUP_REQUIRE_INTEGRATIONS=1")
+        self.skipTest(f"{label} not installed")
+
     def test_cargo_real_execution(self) -> None:
+        self._require_tool("cargo", "cargo toolchain")
         proj = FIXTURES / "cargo_app"
-        res = _run_py(["--no-color", "run"], proj, timeout=120)
+        res = _run_py(["--no-color", "run", "run"], proj, timeout=120)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn("CARGO_FIXTURE_READY", res.stdout)
 
-    @unittest.skipUnless(shutil.which("go"), "go toolchain not installed")
     def test_go_mod_and_go_work_real_execution(self) -> None:
+        self._require_tool("go", "go toolchain")
         res_mod = _run_py(["--no-color", "run:api"], FIXTURES / "go_mod_app", timeout=60)
         self.assertEqual(res_mod.returncode, 0, res_mod.stdout + res_mod.stderr)
         self.assertIn("GO_MOD_FIXTURE_READY", res_mod.stdout)
@@ -89,26 +97,26 @@ class IntegrationFixtureTests(unittest.TestCase):
         res_work = _run_py(["--no-color", "svc_a:build", "svc_b:build"], FIXTURES / "go_work_app", timeout=60)
         self.assertEqual(res_work.returncode, 0, res_work.stdout + res_work.stderr)
 
-    @unittest.skipUnless(shutil.which("task"), "task (Taskfile) binary not installed")
     def test_taskfile_real_execution(self) -> None:
+        self._require_tool("task", "task (Taskfile) binary")
         res = _run_py(["--no-color", "hello"], FIXTURES / "taskfile_app")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn("TASKFILE_HELLO_OK", res.stdout)
 
-    @unittest.skipUnless(shutil.which("mise"), "mise binary not installed")
     def test_mise_real_execution(self) -> None:
+        self._require_tool("mise", "mise binary")
         res = _run_py(["--no-color", "hello"], FIXTURES / "mise_app")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn("MISE_HELLO_OK", res.stdout)
 
-    @unittest.skipUnless(shutil.which("make"), "make binary not installed")
     def test_makefile_real_execution(self) -> None:
+        self._require_tool("make", "make binary")
         res = _run_py(["--no-color", "hello"], FIXTURES / "makefile_app")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn("MAKEFILE_HELLO_OK", res.stdout)
 
-    @unittest.skipUnless(shutil.which("just"), "just binary not installed")
     def test_justfile_real_execution(self) -> None:
+        self._require_tool("just", "just binary")
         res = _run_py(["--no-color", "hello"], FIXTURES / "justfile_app")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn("JUSTFILE_HELLO_OK", res.stdout)

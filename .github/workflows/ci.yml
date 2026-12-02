@@ -19,11 +19,6 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
         python-version: ["3.11", "3.12", "3.13", "3.14"]
-        exclude:
-          - os: macos-latest
-            python-version: "3.12"
-          - os: macos-latest
-            python-version: "3.13"
 
     steps:
       - name: Checkout repository
@@ -137,9 +132,6 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
         node-version: ["20", "22"]
-        exclude:
-          - os: macos-latest
-            node-version: "20"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -178,5 +170,22 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.22"
-      - name: Run real integration fixture tests
+      - name: Provision task, just, and mise toolchains
+        run: |
+          go install github.com/go-task/task/v3/cmd/task@latest
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          curl --proto '=https' --tlsv1.2 -sSf https://just.systems/install.sh | bash -s -- --to "$HOME/.local/bin"
+          curl -fsSL https://mise.run | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Verify required toolchains are available
+        run: |
+          cargo --version
+          go version
+          task --version
+          mise --version
+          make --version
+          just --version
+      - name: Run real integration fixture tests (strict, no skips)
+        env:
+          DEVUP_REQUIRE_INTEGRATIONS: "1"
         run: python -W error -m unittest discover -s tests/integration -v

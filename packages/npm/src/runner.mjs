@@ -31,6 +31,7 @@ function formatTimestamp() {
 
 const SHELL_BUILTINS = new Set(["echo", "cd", "set", "export", "exit", "true", "false", ":"]);
 export const DEFAULT_GROUP_BUFFER_LIMIT = 2000;
+export const DEFAULT_GROUP_BUFFER_MAX_BYTES = 1024 * 1024;
 
 class OutputWriter {
   constructor(
@@ -45,6 +46,7 @@ class OutputWriter {
       excludeServices = null,
       bufferMode = "line",
       groupBufferLimit = DEFAULT_GROUP_BUFFER_LIMIT,
+      groupBufferMaxBytes = DEFAULT_GROUP_BUFFER_MAX_BYTES,
       logStream = null,
       verbose = false,
     } = {}
@@ -59,9 +61,14 @@ class OutputWriter {
     this._exclude = excludeServices || new Set();
     this._bufferMode = bufferMode;
     this._bufferLimit = Math.max(1, Number(groupBufferLimit) || DEFAULT_GROUP_BUFFER_LIMIT);
+    this._bufferMaxBytes = Math.max(1, Number(groupBufferMaxBytes) || DEFAULT_GROUP_BUFFER_MAX_BYTES);
     this._buffered = new Map();
+    this._bufferedBytes = new Map();
     this._logStream = logStream;
     this.logWriteError = null;
+    this._streamBackpressured = false;
+    this._logBackpressured = false;
+    this._drainWaiters = [];
     this._verbose = verbose;
   }
 
@@ -102,10 +109,47 @@ class OutputWriter {
     }
   }
 
+  _writeToStream(text) {
+    const ok = this._stream.write(text);
+    if (ok === false && !this._streamBackpressured && typeof this._stream.once === "function") {
+      this._streamBackpressured = true;
+      this._stream.once("drain", () => {
+        this._streamBackpressured = false;
+        this._notifyDrainWaiters();
+      });
+    }
+    return ok;
+  }
+
+  _notifyDrainWaiters() {
+    if (!this._streamBackpressured && !this._logBackpressured && this._drainWaiters.length > 0) {
+      const waiters = this._drainWaiters.splice(0);
+      for (const resolve of waiters) resolve();
+    }
+  }
+
+  needsDrain() {
+    return this._streamBackpressured || this._logBackpressured;
+  }
+
+  waitForDrain() {
+    if (!this.needsDrain()) return Promise.resolve();
+    return new Promise((resolve) => {
+      this._drainWaiters.push(resolve);
+    });
+  }
+
   _writeLogFile(tag, line, ts) {
     if (this._logStream && !this._logStream.destroyed && !this._logStream.writableEnded) {
       try {
-        this._logStream.write(`${ts} ${tag} ${line}\n`);
+        const ok = this._logStream.write(`${ts} ${tag} ${line}\n`);
+        if (ok === false && !this._logBackpressured && typeof this._logStream.once === "function") {
+          this._logBackpressured = true;
+          this._logStream.once("drain", () => {
+            this._logBackpressured = false;
+            this._notifyDrainWaiters();
+          });
+        }
       } catch (err) {
         this.disableLogStream(err.message);
       }
@@ -119,27 +163,43 @@ class OutputWriter {
 
     if (this._bufferMode === "group" && !forceVisible) {
       if (this._serviceVisible(service)) {
-        if (!this._buffered.has(service)) this._buffered.set(service, []);
-        const buf = this._buffered.get(service);
-        buf.push({ ts, line });
-        if (buf.length >= this._bufferLimit) {
+        const lineBytes = Buffer.byteLength(line, "utf8") + 32;
+        let curBytes = this._bufferedBytes.get(service) || 0;
+        let buf = this._buffered.get(service);
+        if (buf && (curBytes + lineBytes > this._bufferMaxBytes || buf.length >= this._bufferLimit)) {
           this.flushService(service);
+          curBytes = 0;
+          buf = null;
+        }
+        if (lineBytes >= this._bufferMaxBytes) {
+          this._writeToStream(`${this._formatServiceLine(service, line, ts)}\n`);
+        } else {
+          if (!buf) {
+            buf = [];
+            this._buffered.set(service, buf);
+          }
+          buf.push({ ts, line });
+          this._bufferedBytes.set(service, curBytes + lineBytes);
+          if (buf.length >= this._bufferLimit) {
+            this.flushService(service);
+          }
         }
       }
       return;
     }
 
     if (forceVisible || this._serviceVisible(service)) {
-      this._stream.write(`${this._formatServiceLine(service, line, ts)}\n`);
+      this._writeToStream(`${this._formatServiceLine(service, line, ts)}\n`);
     }
   }
 
   flushService(service) {
     const entries = this._buffered.get(service);
+    this._bufferedBytes.delete(service);
     if (!entries || entries.length === 0) return;
     this._buffered.delete(service);
     for (const { ts, line } of entries) {
-      this._stream.write(`${this._formatServiceLine(service, line, ts)}\n`);
+      this._writeToStream(`${this._formatServiceLine(service, line, ts)}\n`);
     }
   }
 
@@ -148,7 +208,7 @@ class OutputWriter {
     this._writeLogFile("[devup]", message, ts);
     const tsPrefix = this._timestamps ? `${style(ts, DIM, { enabled: this._useColor })} ` : "";
     const tag = style("[devup]", BOLD, colorCode, { enabled: this._useColor });
-    this._stream.write(`${tsPrefix}${tag} ${message}\n`);
+    this._writeToStream(`${tsPrefix}${tag} ${message}\n`);
   }
 
   writeDebug(message) {
@@ -346,6 +406,7 @@ export async function runTasks(config, targets, options = {}, stream = process.s
     exclude: [],
     bufferMode: "line",
     groupBufferLimit: DEFAULT_GROUP_BUFFER_LIMIT,
+    groupBufferMaxBytes: DEFAULT_GROUP_BUFFER_MAX_BYTES,
     saveLogs: null,
     verbose: false,
     ...options,
@@ -416,6 +477,7 @@ export async function runTasks(config, targets, options = {}, stream = process.s
     excludeServices: excludeSet,
     bufferMode: opts.bufferMode,
     groupBufferLimit: opts.groupBufferLimit,
+    groupBufferMaxBytes: opts.groupBufferMaxBytes,
     logStream,
     verbose,
   });
@@ -642,6 +704,16 @@ export async function runTasks(config, targets, options = {}, stream = process.s
             if (pattern !== null && !patternOk && pattern.test(line)) {
               patternOk = true;
               maybeMarkReady();
+            }
+            if (writer.needsDrain()) {
+              rl.pause();
+              writer.waitForDrain().then(() => {
+                try {
+                  rl.resume();
+                } catch {
+                  // Ignore if already closed
+                }
+              });
             }
           });
           rl.once("close", resolve);

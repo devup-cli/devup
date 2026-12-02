@@ -240,6 +240,35 @@ class V040ReliabilityTests(unittest.TestCase):
                 self.assertIn(f"line-{i}", out_text)
                 self.assertIn(f"line-{i}", log_text)
 
+            # Byte-bounded group buffer & oversized single line
+            big_line = "X" * 300
+            cfg_bytes = WorkspaceConfig(
+                root=root,
+                tasks={
+                    "big": Task(
+                        name="big",
+                        command=f'"{sys.executable}" -c "print(\'a\'*40); print(\'b\'*40); print({big_line!r})"',
+                        source="test",
+                        cwd=root,
+                    ),
+                },
+            )
+            stream_bytes = io.StringIO()
+            res_bytes = run_tasks(
+                cfg_bytes,
+                ["big"],
+                RunOptions(
+                    color=False,
+                    port_check=False,
+                    buffer_mode="group",
+                    group_buffer_limit=100,
+                    group_buffer_max_bytes=120,
+                ),
+                stream=stream_bytes,
+            )
+            self.assertEqual(res_bytes[0].status, "ok")
+            self.assertIn(big_line, stream_bytes.getvalue())
+
     def test_c2_invalid_save_logs_path_returns_error_cleanly(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

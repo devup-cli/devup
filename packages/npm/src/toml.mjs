@@ -401,7 +401,16 @@ export function parseToml(input) {
     return parsePrimitive();
   }
 
-  function setNestedValue(target, keyParts, value, insideInline = false) {
+function defineOwnProp(obj, key, value) {
+  Object.defineProperty(obj, key, {
+    value,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  });
+}
+
+function setNestedValue(target, keyParts, value, insideInline = false) {
     let cursor = target;
     for (let i = 0; i < keyParts.length - 1; i += 1) {
       const k = keyParts[i];
@@ -409,7 +418,7 @@ export function parseToml(input) {
         const sub = {};
         if (insideInline) inlineTables.add(sub);
         else dottedTables.add(sub);
-        cursor[k] = sub;
+        defineOwnProp(cursor, k, sub);
       } else if (typeof cursor[k] !== "object" || cursor[k] === null || Array.isArray(cursor[k])) {
         throw error(`Key '${k}' is not a table`);
       } else if (!insideInline && inlineTables.has(cursor[k])) {
@@ -421,7 +430,7 @@ export function parseToml(input) {
     if (Object.hasOwn(cursor, finalKey)) {
       throw error(`Duplicate key '${finalKey}'`);
     }
-    cursor[finalKey] = value;
+    defineOwnProp(cursor, finalKey, value);
   }
 
   function navigateTable(keyParts, isArrayTable) {
@@ -431,7 +440,7 @@ export function parseToml(input) {
       const k = keyParts[i];
       prefix.push(k);
       if (!Object.hasOwn(cursor, k)) {
-        cursor[k] = {};
+        defineOwnProp(cursor, k, {});
       }
       const next = cursor[k];
       if (Array.isArray(next)) {
@@ -452,7 +461,7 @@ export function parseToml(input) {
 
     if (isArrayTable) {
       if (!Object.hasOwn(cursor, last)) {
-        cursor[last] = [];
+        defineOwnProp(cursor, last, []);
         arrayTables.add(fullName);
       } else if (!Array.isArray(cursor[last]) || !arrayTables.has(fullName)) {
         throw error(`Cannot redefine '${keyParts.join(".")}' as an array of tables`);
@@ -474,7 +483,7 @@ export function parseToml(input) {
         throw error(`Duplicate table '[${keyParts.join(".")}]'`);
       }
     } else {
-      cursor[last] = {};
+      defineOwnProp(cursor, last, {});
     }
     explicitTables.add(fullName);
     return cursor[last];
